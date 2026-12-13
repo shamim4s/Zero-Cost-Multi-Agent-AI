@@ -168,6 +168,7 @@ def main():
                 print(startup_file)
 
     else:
+    
     project_dir = Path(install_root) / "freellmapi"
 env_file = project_dir / ".env"
 
