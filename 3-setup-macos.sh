@@ -28,7 +28,7 @@ fi
 echo "[SUCCESS] $(python3 --version) is ready. Launching setup..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-URL="https://raw.githubusercontent.com/shamim4s/Zero-Cost-Multi-Agent-AI/refs/heads/master/start-setup.bat"
+URL="https://raw.githubusercontent.com/shamim4s/Zero-Cost-Multi-Agent-AI/refs/heads/master/setup/setup.py"
 OUTPUT="$SCRIPT_DIR/setup.py"
 
 if curl -fsSL "$URL" -o "$OUTPUT"; then

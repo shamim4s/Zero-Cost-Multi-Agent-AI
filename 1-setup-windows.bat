@@ -51,7 +51,7 @@ echo.
 
 
 
-set "URL=https://raw.githubusercontent.com/shamim4s/Zero-Cost-Multi-Agent-AI/refs/heads/master/start-setup.bat"
+set "URL=https://raw.githubusercontent.com/shamim4s/Zero-Cost-Multi-Agent-AI/refs/heads/master/setup/setup.py"
 set "OUTPUT=%~dp0setup.py"
 
 curl -fsSL "%URL%" -o "%OUTPUT%"
