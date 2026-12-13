@@ -26,6 +26,32 @@ A fully automated, zero-cost local AI engineering environment and multi-agent pi
 
 ---
 
+##Quick-Start Installation Guide
+
+
+
+
+Download and run the bootstrap script for your operating system:
+• Windows: Double-click or run 
+```
+setup-windows.bat
+```
+
+• Linux:bash
+```
+chmod +x setup-linux.sh && ./setup-linux.sh
+```
+
+• macOS:bash
+```
+chmod +x setup-macos.sh && ./setup-macos.sh
+```
+
+The bootstrap script installs Python, downloads setup.py, and prompts you for an installation folder (press Enter to accept the default ~/AI-DevTeam). It then generates 1_install_freellmapi.py, first_freellmapi.py, and 3_install_claude_and_plugins.py and starts Step 1 automatically.
+
+
+
+
 ## Directory Structure
 
 When installed into your target folder (e.g., `D:\AI-DevTeam` or a custom directory), the environment is organized as follows:
@@ -57,37 +83,6 @@ The installation scripts automatically check for and install missing dependencie
 
 ---
 
-## Installation Guide
-
-### Step 1: Install FreeLLMAPI (`1-install-freellmapi.bat`)
-1. Place `1-install-freellmapi.bat`, `Run-freellmapi.bat`, and `3-install-claude-and-plugins.bat` in your chosen installation folder (avoid `C:\` root if possible; e.g., `D:\AI-DevTeam`).
-2. Run `1-install-freellmapi.bat` in Command Prompt (`cmd.exe`).
-3. Enter your target folder path when prompted (or press **Enter** to accept the default).
-4. The script will:
-   * Stop any stale `node.exe` or `tsx.exe` processes and clean any previous `freellmapi` folder.
-   * Install **Git** and **Node.js LTS** if missing and inject them into the current session `PATH`.
-   * Clone `tashfeenahmed/freellmapi`, install npm packages, apply Windows native fixes, generate a random 32-byte `ENCRYPTION_KEY` in `freellmapi\.env`, initialize `config.txt`, and automatically launch `Run-freellmapi.bat`.
-
-### Step 2: Configure Providers & Extract Unified Key (`Run-freellmapi.bat`)
-1. `Run-freellmapi.bat` opens a dedicated **FreeLLMAPI Gateway** window running `npm run dev` on port `3001`.
-2. Open **`http://localhost:3001`** in your browser.
-3. Add and save your free LLM provider API keys in the FreeLLMAPI dashboard so the gateway initializes `freellmapi\server\data\freeapi.db` and generates your `unified_api_key`.
-4. Return to the paused setup terminal and press any key.
-5. The script automatically queries `freeapi.db` via Node's `DatabaseSync`, extracts your `freellmapi-...` key, backs up `config.txt` to `config.txt.bak`, and writes `UNIFIED_API_KEY` into `config.txt`.
-6. When prompted `Run 3-install-claude-and-plugins.bat now? (Y/N)`, press **Enter** (`Y`).
-
-### Step 3: Install Agents, Skills & G0DM0D3 (`3-install-claude-and-plugins.bat`)
-1. Reads `UNIFIED_API_KEY` automatically from `config.txt`.
-2. Installs **Claude Code CLI** (`@anthropic-ai/claude-code`) and **Claude Desktop** (`Anthropic.Claude`).
-3. Binds Claude Code to `http://localhost:3001` via `npx freellmapi setup-claude` and writes `~/.claude/settings.json` (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`).
-4. Installs **ECC** (`npx ecc-universal setup --scope user --mode standard`).
-5. Clones community skill packs into `~/.claude/skills/`:
-   * `mattpocock/skills`
-   * `obra/superpowers`
-6. Generates `agent-daemon.ps1` and creates the `inbox\` folder.
-7. Clones `elder-plinius/G0DM0D3` and writes `G0DM0D3\freellmapi-gateway.json` pre-populated with `http://localhost:3001/v1` and your `UNIFIED_API_KEY`.
-
----
 
 ## Claude Desktop Setup (Bypassing Login Screen)
 
@@ -110,7 +105,7 @@ Claude Desktop displays an Anthropic/Google Sign In screen by default. To connec
 ### 1. Starting the Gateway (Required First Step)
 Whenever you restart your PC or want to use any AI tool in this stack, launch FreeLLMAPI first by running:
 ```cmd
-<INSTALL_ROOT>\Run-freellmapi.bat
+<INSTALL_ROOT>\Run-freellmapi.bat or <INSTALL_ROOT>\Run-freellmapi.sh
 ```
 Keep the **FreeLLMAPI Gateway** terminal window open while working.
 
