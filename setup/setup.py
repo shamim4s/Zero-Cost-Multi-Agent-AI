@@ -163,55 +163,55 @@ pause
     print("Windows startup script created:")
     print(startup_file)
 
-else:
-    project_dir = Path(install_root) / "freellmapi"
-    env_file = project_dir / ".env"
-
-    if not project_dir.exists():
-        raise FileNotFoundError(f"Project directory not found: {project_dir}")
-
-    # 1. Update or add FREELLMAPI_HOST_BIND=0.0.0.0 in .env
-    lines = []
-    if env_file.exists():
-        lines = env_file.read_text(encoding="utf-8").splitlines()
-
-    updated = False
-    new_lines = []
-    for line in lines:
-        if line.strip().startswith("FREELLMAPI_HOST_BIND="):
-            new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
-            updated = True
         else:
-            new_lines.append(line)
+        project_dir = Path(install_root) / "freellmapi"
+        env_file = project_dir / ".env"
+        if not project_dir.exists():
+            raise FileNotFoundError(f"Project directory not found: {project_dir}")
 
-    if not updated:
-        new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
+        # 1. Update or add FREELLMAPI_HOST_BIND=0.0.0.0 in .env
+        lines = []
+        if env_file.exists():
+            lines = env_file.read_text(encoding="utf-8").splitlines()
 
-    env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-    print(f"Updated {env_file} with FREELLMAPI_HOST_BIND=0.0.0.0")
+        updated = False
+        new_lines = []
+        for line in lines:
+            if line.strip().startswith("FREELLMAPI_HOST_BIND="):
+                new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
+                updated = True
+            else:
+                new_lines.append(line)
 
-    # 3. Build the production bundle and start with PM2 inside project_dir
-    subprocess.run(["npm", "run", "build"], cwd=project_dir, check=True)
+        if not updated:
+            new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
 
-    # Linux / macOS Shell script
-    sh_content = f"""#!/bin/bash
+        env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        print(f"Updated {env_file} with FREELLMAPI_HOST_BIND=0.0.0.0")
+
+        # 3. Build the production bundle and start with PM2 inside project_dir
+        subprocess.run(["npm", "run", "build"], cwd=project_dir, check=True)
+
+        # Linux / macOS Shell script
+        sh_content = f"""#!/bin/bash
 cd "{freellm_dir}" || exit 1
 echo "Starting FreeLLMAPI Gateway..."
 pm2 delete all
 pm2 start server/dist/index.js --name freellmapi
 pm2 save
 """
-    startup_file = install_root / "run_freellmapi.sh"
-    startup_file.write_text(sh_content, encoding="utf-8")
+        startup_file = install_root / "run_freellmapi.sh"
+        startup_file.write_text(sh_content, encoding="utf-8")
 
-    # Make executable
-    startup_file.chmod(startup_file.stat().st_mode | 0o111)
-    print("Linux/macOS startup script created:")
-    print(startup_file)
+        # Make executable
+        startup_file.chmod(startup_file.stat().st_mode | 0o111)
+        print("Linux/macOS startup script created:")
+        print(startup_file)
 
-print("\n==================================================================")
-print("FREELLMAPI INSTALLATION COMPLETE")
-print("==================================================================\n")
+    print("\n==================================================================")
+    print("FREELLMAPI INSTALLATION COMPLETE")
+    print("==================================================================\n")
+
 
 
 
