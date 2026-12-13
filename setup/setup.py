@@ -151,19 +151,20 @@ def main():
     print("\n==================================================================")
     print("FreeLLMAPI server run scripts ")
     print("==================================================================\n")
-if platform.system() == "Windows":
-    bat_content = f"""@echo off
-title FreeLLMAPI Gateway
-cd /d "{freellm_dir}"
-npm run dev
-pause
-"""
-    startup_file = install_root / "run_freellmapi.bat"
-    startup_file.write_text(bat_content, encoding="utf-8")
-    print("Windows startup script created:")
-    print(startup_file)
 
-        else:
+    if platform.system() == "Windows":
+        bat_content = f"""@echo off
+        title FreeLLMAPI Gateway
+        cd /d "{freellm_dir}"
+        npm run dev
+        pause
+        """
+        startup_file = install_root / "run_freellmapi.bat"
+        startup_file.write_text(bat_content, encoding="utf-8")
+        print("Windows startup script created:")
+        print(startup_file)
+
+    else:
         project_dir = Path(install_root) / "freellmapi"
         env_file = project_dir / ".env"
         if not project_dir.exists():
