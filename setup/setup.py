@@ -168,12 +168,11 @@ def main():
                 print(startup_file)
 
     else:
-    
     project_dir = Path(install_root) / "freellmapi"
-env_file = project_dir / ".env"
+    env_file = project_dir / ".env"
+    if not project_dir.exists():
+        raise FileNotFoundError(f"Project directory not found: {project_dir}")
 
-if not project_dir.exists():
-    raise FileNotFoundError(f"Project directory not found: {project_dir}")
 
 # 1. Update or add FREELLMAPI_HOST_BIND=0.0.0.0 in .env
 lines = []
