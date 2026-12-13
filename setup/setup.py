@@ -151,79 +151,68 @@ def main():
     print("\n==================================================================")
     print("FreeLLMAPI server run scripts ")
     print("==================================================================\n")
-    if platform.system() == "Windows":
-                bat_content = f"""@echo off
-                            title FreeLLMAPI Gateway
+if platform.system() == "Windows":
+    bat_content = f"""@echo off
+title FreeLLMAPI Gateway
+cd /d "{freellm_dir}"
+npm run dev
+pause
+"""
+    startup_file = install_root / "run_freellmapi.bat"
+    startup_file.write_text(bat_content, encoding="utf-8")
+    print("Windows startup script created:")
+    print(startup_file)
 
-                            cd /d "{freellm_dir}"
-                            npm run dev
+else:
+    project_dir = Path(install_root) / "freellmapi"
+    env_file = project_dir / ".env"
 
-                            pause
-                        """ 
+    if not project_dir.exists():
+        raise FileNotFoundError(f"Project directory not found: {project_dir}")
 
-                startup_file = install_root / "run_freellmapi.bat"
-                startup_file.write_text(bat_content, encoding="utf-8")
+    # 1. Update or add FREELLMAPI_HOST_BIND=0.0.0.0 in .env
+    lines = []
+    if env_file.exists():
+        lines = env_file.read_text(encoding="utf-8").splitlines()
 
-                print("Windows startup script created:")
-                print(startup_file)
+    updated = False
+    new_lines = []
+    for line in lines:
+        if line.strip().startswith("FREELLMAPI_HOST_BIND="):
+            new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
+            updated = True
+        else:
+            new_lines.append(line)
 
-    else:
-                project_dir = Path(install_root) / "freellmapi"
-                env_file = project_dir / ".env"
-                if not project_dir.exists():
-                raise FileNotFoundError(f"Project directory not found: {project_dir}")
+    if not updated:
+        new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
 
+    env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    print(f"Updated {env_file} with FREELLMAPI_HOST_BIND=0.0.0.0")
 
-                # 1. Update or add FREELLMAPI_HOST_BIND=0.0.0.0 in .env
-                lines = []
-                if env_file.exists():
-                    lines = env_file.read_text(encoding="utf-8").splitlines()
+    # 3. Build the production bundle and start with PM2 inside project_dir
+    subprocess.run(["npm", "run", "build"], cwd=project_dir, check=True)
 
-                updated = False
-                new_lines = []
-                for line in lines:
-                    if line.strip().startswith("FREELLMAPI_HOST_BIND="):
-                        new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
-                        updated = True
-                    else:
-                        new_lines.append(line)
+    # Linux / macOS Shell script
+    sh_content = f"""#!/bin/bash
+cd "{freellm_dir}" || exit 1
+echo "Starting FreeLLMAPI Gateway..."
+pm2 delete all
+pm2 start server/dist/index.js --name freellmapi
+pm2 save
+"""
+    startup_file = install_root / "run_freellmapi.sh"
+    startup_file.write_text(sh_content, encoding="utf-8")
 
-                if not updated:
-                    new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
+    # Make executable
+    startup_file.chmod(startup_file.stat().st_mode | 0o111)
+    print("Linux/macOS startup script created:")
+    print(startup_file)
 
-                env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-                print(f"Updated {env_file} with FREELLMAPI_HOST_BIND=0.0.0.0")
-                # 3. Build the production bundle and start with PM2 inside project_dir
-                subprocess.run(["npm", "run", "build"], cwd=project_dir, check=True)
+print("\n==================================================================")
+print("FREELLMAPI INSTALLATION COMPLETE")
+print("==================================================================\n")
 
-
-                     # Linux / macOS Shell script
-                    sh_content = f"""#!/bin/bash
-
-                    cd "{freellm_dir}" || exit 1
-
-                    echo "Starting FreeLLMAPI Gateway..."
-                    pm2 delete all
-                    pm2 start server/dist/index.js --name "freellmapi"
-                    pm2 save
-                    """
-
-                    startup_file = install_root / "run_freellmapi.sh"
-                    startup_file.write_text(sh_content, encoding="utf-8")
-
-                    # Make executable
-                    startup_file.chmod(
-                        startup_file.stat().st_mode | 0o111
-                    )
-
-                    print("Linux/macOS startup script created:")
-                    print(startup_file)
-
-
-
-    print("\n==================================================================")
-    print("FREELLMAPI INSTALLATION COMPLETE")
-    print("==================================================================\n")
 
 
 
