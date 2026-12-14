@@ -1,0 +1,1052 @@
+import os
+import sys
+import subprocess
+from pathlib import Path
+
+# ==============================================================================
+# SCRIPT 1: 1_install_freellmapi.py
+# ==============================================================================
+SCRIPT_1 = r'''import os
+import sys
+import shutil
+import secrets
+import platform
+import subprocess
+from pathlib import Path
+
+def refresh_env_paths():
+    system = platform.system()
+    extra_paths = []
+    if system == "Windows":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        appdata = os.environ.get("APPDATA", "")
+        extra_paths = [
+            os.path.join(pf, "nodejs"),
+            os.path.join(pf, "Git", "cmd"),
+            os.path.join(appdata, "npm"),
+        ]
+    elif system == "Darwin":
+        extra_paths = ["/opt/homebrew/bin", "/usr/local/bin"]
+    else:
+        extra_paths = ["/usr/local/bin", os.path.expanduser("~/.npm-global/bin")]
+
+    current_path = os.environ.get("PATH", "")
+    for p in extra_paths:
+        if p and os.path.isdir(p) and p not in current_path:
+            current_path = f"{p}{os.pathsep}{current_path}"
+    os.environ["PATH"] = current_path
+
+def run_cmd(cmd, cwd=None, check=True):
+    use_shell = (platform.system() == "Windows")
+    result = subprocess.run(cmd, cwd=cwd, shell=use_shell)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"Command failed: {' '.join(cmd) if isinstance(cmd, list) else cmd}")
+    return result.returncode
+
+def install_dependency(name):
+    system = platform.system()
+    print(f"Installing {name}...")
+    if system == "Windows":
+        if not shutil.which("winget"):
+            print("[ERROR] winget is required to install missing dependencies.")
+            sys.exit(1)
+        pkg_id = "Git.Git" if name == "git" else "OpenJS.NodeJS.LTS"
+        run_cmd(["winget", "install", "--id", pkg_id, "-e", "--source", "winget",
+                 "--accept-package-agreements", "--accept-source-agreements"])
+    elif system == "Darwin":
+        if not shutil.which("brew"):
+            print(f"[ERROR] Homebrew is not installed. Please install {name} manually or install Homebrew first.")
+            sys.exit(1)
+        run_cmd(["brew", "install", name])
+    else:
+        if shutil.which("apt-get"):
+            run_cmd(["sudo", "apt-get", "update"])
+            if name == "nodejs":
+                run_cmd(["sudo", "apt-get", "install", "-y", "curl"])
+                run_cmd([
+                    "sh", "-c",
+                    "curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash -"
+                ])
+            run_cmd(["sudo", "apt-get", "install", "-y", name])
+        elif shutil.which("dnf"):
+            run_cmd(["sudo", "dnf", "install", "-y", name])
+        elif shutil.which("pacman"):
+            run_cmd(["sudo", "pacman", "-S", "--noconfirm", name])
+        else:
+            print(f"[ERROR] Unsupported package manager. Please install {name} manually.")
+            sys.exit(1)
+
+def main():
+    install_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "AI-DevTeam"
+    install_root = install_root.expanduser().resolve()
+    freellm_dir = install_root / "freellmapi"
+    config_file = install_root / "config.txt"
+
+    print("==================================================================")
+    print("INSTALLING FREELLMAPI")
+    print("==================================================================")
+
+    install_root.mkdir(parents=True, exist_ok=True)
+    refresh_env_paths()
+
+    if not shutil.which("git"):
+        install_dependency("git")
+        refresh_env_paths()
+
+    if not shutil.which("node") or not shutil.which("npm"):
+        install_dependency("nodejs")        
+
+    if not shutil.which("npm"):
+        install_dependency("npm")
+        refresh_env_paths()
+
+
+    if not shutil.which("git") or not shutil.which("node") or not shutil.which("npm"):
+        print("[ERROR] Git, Node.js, or npm is not available.")
+        print("Restart this installer after installing dependencies.")
+        sys.exit(1)
+
+    if (freellm_dir / "package.json").exists():
+        print("[INFO] Existing FreeLLMAPI installation detected.")
+        print("[INFO] Keeping existing installation.")
+    elif freellm_dir.exists():
+        print(f'[ERROR] Folder exists but is not a valid installation:\n"{freellm_dir}"')
+        sys.exit(1)
+    else:
+        print("Cloning FreeLLMAPI...")
+        run_cmd(["git", "clone", "https://github.com/tashfeenahmed/freellmapi", str(freellm_dir)])
+
+    print("Installing npm dependencies...")
+    run_cmd(["npm", "install"], cwd=freellm_dir)
+
+    if platform.system() == "Windows":
+        run_cmd(["npm", "install", "-D", "@rolldown/binding-win32-x64-msvc"], cwd=freellm_dir)
+
+    run_cmd(["npm", "install", "bindings", "--no-save"], cwd=freellm_dir)
+    run_cmd(["npm", "install", "better-sqlite3", "-w", "server"], cwd=freellm_dir)
+    run_cmd(["npm", "rebuild", "better-sqlite3", "--foreground-scripts"], cwd=freellm_dir)
+    run_cmd(["npm", "install", "-g", "pm2"], cwd=freellm_dir)
+
+    print("Generating encryption key...")
+    hex_key = secrets.token_hex(32)
+
+    env_file = freellm_dir / ".env"
+    if not env_file.exists():
+        env_content = (
+            f"ENCRYPTION_KEY={hex_key}\n"
+            f"PORT=3001\n"
+            f"REQUEST_ANALYTICS_MAX_ROWS=1000\n"
+            f"REQUEST_ANALYTICS_RETENTION_DAYS=30\n"
+        )
+        env_file.write_text(env_content, encoding="utf-8")
+
+    if not config_file.exists():
+        cfg_content = (
+            f"INSTALL_ROOT={install_root}\n"
+            f"FREELLM_DIR={freellm_dir}\n"
+            f"UNIFIED_API_KEY=\n"
+        )
+        config_file.write_text(cfg_content, encoding="utf-8")
+
+    print("\n==================================================================")
+    print("FreeLLMAPI server run scripts ")
+    print("==================================================================\n")
+
+    if platform.system() == "Windows":
+        bat_content = f"""@echo off
+        title FreeLLMAPI Gateway
+        cd /d "{freellm_dir}"
+        npm run dev
+        pause
+        """
+        startup_file = install_root / "run_freellmapi.bat"
+        startup_file.write_text(bat_content, encoding="utf-8")
+        print("Windows startup script created:")
+        print(startup_file)
+
+    else:
+        project_dir = Path(install_root) / "freellmapi"
+        env_file = project_dir / ".env"
+        if not project_dir.exists():
+            raise FileNotFoundError(f"Project directory not found: {project_dir}")
+
+        # 1. Update or add FREELLMAPI_HOST_BIND=0.0.0.0 in .env
+        lines = []
+        if env_file.exists():
+            lines = env_file.read_text(encoding="utf-8").splitlines()
+
+        updated = False
+        new_lines = []
+        for line in lines:
+            if line.strip().startswith("FREELLMAPI_HOST_BIND="):
+                new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
+                updated = True
+            else:
+                new_lines.append(line)
+
+        if not updated:
+            new_lines.append("FREELLMAPI_HOST_BIND=0.0.0.0")
+
+        env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        print(f"Updated {env_file} with FREELLMAPI_HOST_BIND=0.0.0.0")
+
+        # 3. Build the production bundle and start with PM2 inside project_dir
+        subprocess.run(["npm", "run", "build"], cwd=project_dir, check=True)
+
+        # Linux / macOS Shell script
+        sh_content = f"""#!/bin/bash
+cd "{freellm_dir}" || exit 1
+echo "Starting FreeLLMAPI Gateway..."
+pm2 delete all
+pm2 start server/dist/index.js --name freellmapi
+pm2 save
+"""
+        startup_file = install_root / "run_freellmapi.sh"
+        startup_file.write_text(sh_content, encoding="utf-8")
+
+        # Make executable
+        startup_file.chmod(startup_file.stat().st_mode | 0o111)
+        print("Linux/macOS startup script created:")
+        print(startup_file)
+
+    print("\n==================================================================")
+    print("FREELLMAPI INSTALLATION COMPLETE")
+    print("==================================================================\n")
+
+
+
+
+
+
+    run_script = install_root / "first_freellmapi.py"
+    res = subprocess.run([sys.executable, str(run_script), str(install_root)])
+    sys.exit(res.returncode)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print(f"\n[ERROR] FreeLLMAPI installation failed: {e}")
+        input("Press Enter to exit...")
+        sys.exit(1)
+'''
+
+# ==============================================================================
+# SCRIPT 2: first_freellmapi.py
+# ==============================================================================
+SCRIPT_2 = r'''import os
+import sys
+import sqlite3
+import platform
+import subprocess
+from pathlib import Path
+
+def refresh_env_paths():
+    if platform.system() == "Windows":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        appdata = os.environ.get("APPDATA", "")
+        for p in [os.path.join(pf, "nodejs"), os.path.join(appdata, "npm")]:
+            if os.path.isdir(p) and p not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = f"{p}{os.pathsep}{os.environ.get('PATH', '')}"
+
+def start_gateway_terminal(freellm_dir):
+    system = platform.system()
+    if system == "Windows":
+        subprocess.Popen(
+            f'start "FreeLLMAPI Gateway" cmd /k "cd /d ""{freellm_dir}"" && npm run dev"',
+            shell=True
+        )
+    elif system == "Darwin":
+        apple_script = f'tell application "Terminal" to do script "cd \'{freellm_dir}\' && npm run dev"'
+        subprocess.Popen(["osascript", "-e", apple_script])
+    else:
+        terminals = [
+            ["gnome-terminal", "--", "bash", "-c", f"cd '{freellm_dir}' && npm run dev; exec bash"],
+            ["konsole", "-e", "bash", "-c", f"cd '{freellm_dir}' && npm run dev; exec bash"],
+            ["xfce4-terminal", "-e", f"bash -c \"cd '{freellm_dir}' && npm run dev; exec bash\""],
+            ["xterm", "-e", f"bash -c \"cd '{freellm_dir}' && npm run dev; exec bash\""]
+        ]
+        launched = False
+        for term in terminals:
+            try:
+                subprocess.Popen(term)
+                launched = True
+                break
+            except FileNotFoundError:
+                continue
+        if not launched:
+            print("[INFO] Could not open a separate GUI terminal. Starting gateway in background...")
+            subprocess.Popen(["npm", "run", "dev"], cwd=freellm_dir)
+
+def main():
+    refresh_env_paths()
+    install_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "AI-DevTeam"
+    install_root = install_root.expanduser().resolve()
+    freellm_dir = install_root / "freellmapi"
+    db_file = freellm_dir / "server" / "data" / "freeapi.db"
+    config_file = install_root / "config.txt"
+
+    if not (freellm_dir / "package.json").exists():
+        print("[ERROR] FreeLLMAPI installation not found.")
+        input("Press Enter to exit...")
+        sys.exit(1)
+
+    print("==================================================================")
+    print("STARTING FREELLMAPI GATEWAY")
+    print("==================================================================")
+
+    start_gateway_terminal(freellm_dir)
+
+    print("\nOpen this address in your browser:\n")
+    print("http://localhost:3001\n")
+    print("Add your provider API keys and initialize the database.\n")
+    input("After completing initialization, return here and press Enter...")
+
+    if not db_file.exists():
+        print(f'[ERROR] Database not found:\n"{db_file}"\nInitialize FreeLLMAPI first.')
+        input("Press Enter to exit...")
+        sys.exit(1)
+
+    print("\nRetrieving unified API key...")
+    unified_key = None
+    try:
+        conn = sqlite3.connect(str(db_file))
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM settings WHERE key = ?", ("unified_api_key",))
+        row = cursor.fetchone()
+        if row and row[0]:
+            unified_key = row[0]
+        conn.close()
+    except Exception as e:
+        print(f"[ERROR] Failed reading database: {e}")
+        input("Press Enter to exit...")
+        sys.exit(1)
+
+    if not unified_key:
+        print("[ERROR] Unified API key not found.\nCheck database initialization and settings.")
+        input("Press Enter to exit...")
+        sys.exit(1)
+
+    print("\nSaving configuration...")
+    cfg_content = (
+        f"INSTALL_ROOT={install_root}\n"
+        f"FREELLM_DIR={freellm_dir}\n"
+        f"UNIFIED_API_KEY={unified_key}\n"
+    )
+    config_file.write_text(cfg_content, encoding="utf-8")
+
+    if "UNIFIED_API_KEY=" not in config_file.read_text(encoding="utf-8"):
+        print("[ERROR] API key entry missing from config.txt.")
+        input("Press Enter to exit...")
+        sys.exit(1)
+
+    print("[SUCCESS] Configuration saved.")
+    print("\n==================================================================")
+    print("GATEWAY CONFIGURATION COMPLETE")
+    print("==================================================================")
+    print(f'API key saved securely in:\n"{config_file}"\n')
+    print("The key is not displayed on screen.\n")
+    choice = input("Run Claude and plugin installer now? (Y/N, default Y): ").strip()
+    if choice.lower() == "n":
+        sys.exit(0)
+
+    step3_script = install_root / "3_install_claude_and_plugins.py"
+    res = subprocess.run([sys.executable, str(step3_script), str(install_root)])
+    sys.exit(res.returncode)
+
+if __name__ == "__main__":
+    main()
+'''
+
+# ==============================================================================
+# SCRIPT 3: 3_install_claude_and_plugins.py
+# ==============================================================================
+SCRIPT_3 = r'''import os
+import sys
+import json
+import time
+import shutil
+import platform
+import subprocess
+from pathlib import Path
+
+def refresh_env_paths():
+    system = platform.system()
+    extra_paths = []
+    if system == "Windows":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        appdata = os.environ.get("APPDATA", "")
+        extra_paths = [
+            os.path.join(pf, "nodejs"),
+            os.path.join(appdata, "npm"),
+            os.path.join(pf, "Git", "cmd"),
+        ]
+    elif system == "Darwin":
+        extra_paths = ["/opt/homebrew/bin", "/usr/local/bin"]
+    else:
+        extra_paths = ["/usr/local/bin", os.path.expanduser("~/.npm-global/bin")]
+
+    current_path = os.environ.get("PATH", "")
+    for p in extra_paths:
+        if p and os.path.isdir(p) and p not in current_path:
+            current_path = f"{p}{os.pathsep}{current_path}"
+    os.environ["PATH"] = current_path
+
+def run_cmd(cmd, cwd=None, check=True):
+    use_shell = (platform.system() == "Windows")
+    result = subprocess.run(cmd, cwd=cwd, shell=use_shell)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"Command failed: {' '.join(cmd) if isinstance(cmd, list) else cmd}")
+    return result.returncode
+
+def get_claude_desktop_dir():
+    system = platform.system()
+    if system == "Windows":
+        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "Claude"
+    elif system == "Darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude"
+    else:
+        return Path.home() / ".config" / "Claude"
+
+def configure_windows_registry(unified_key):
+    import winreg
+    reg_path = r"SOFTWARE\Policies\Claude"
+    try:
+        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_path)
+        winreg.SetValueEx(key, "inferenceProvider", 0, winreg.REG_SZ, "gateway")
+        winreg.SetValueEx(key, "inferenceCredentialKind", 0, winreg.REG_SZ, "static")
+        winreg.SetValueEx(key, "inferenceGatewayBaseUrl", 0, winreg.REG_SZ, "http://localhost:3001")
+        winreg.SetValueEx(key, "inferenceGatewayApiKey", 0, winreg.REG_SZ, unified_key)
+        winreg.SetValueEx(key, "inferenceGatewayAuthScheme", 0, winreg.REG_SZ, "bearer")
+        winreg.CloseKey(key)
+        return True
+    except Exception as e:
+        print(f"[ERROR] Could not configure Windows Registry: {e}")
+        return False
+
+def main():
+    refresh_env_paths()
+    system = platform.system()
+    install_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "AI-DevTeam"
+    install_root = install_root.expanduser().resolve()
+    freellm_dir = install_root / "freellmapi"
+    config_file = install_root / "config.txt"
+    claude_dir = Path.home() / ".claude"
+    skills_dir = claude_dir / "skills"
+    inbox_dir = install_root / "inbox"
+    godmode_dir = install_root / "G0DM0D3"
+
+    if not config_file.exists():
+        print(f'[ERROR] Config file not found:\n"{config_file}"')
+        sys.exit(1)
+
+    unified_key = None
+    for line in config_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("UNIFIED_API_KEY="):
+            unified_key = line.split("=", 1)[1].strip()
+            break
+
+    if not unified_key:
+        print("[ERROR] UNIFIED_API_KEY is missing or empty.")
+        print("Run first_freellmapi.py and initialize the database first.")
+        sys.exit(1)
+
+    os.environ["UNIFIED_API_KEY"] = unified_key
+    print("[SUCCESS] Unified API key loaded from config.txt.")
+    print("==================================================================")
+    print("CLAUDE CODE INSTALLATION")
+    print("==================================================================")
+
+    if not shutil.which("node") or not shutil.which("npm"):
+        print("[ERROR] Node.js or npm is missing.")
+        sys.exit(1)
+
+    run_cmd(["npm", "install", "-g", "@anthropic-ai/claude-code"])
+    refresh_env_paths()
+
+    if not shutil.which("claude"):
+        print("[WARNING] Claude Code executable not immediately found in PATH.")
+
+    print("\nConfiguring FreeLLMAPI for Claude...")
+    rc = run_cmd(
+        ["npx", "--yes", "freellmapi", "setup-claude", "--url", "http://localhost:3001", "--api-key", unified_key],
+        cwd=freellm_dir,
+        check=False
+    )
+    if rc != 0:
+        print("[WARNING] Automatic Claude configuration reported an error.")
+
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    claude_settings = claude_dir / "settings.json"
+    settings_payload = {
+        "env": {
+            "ANTHROPIC_BASE_URL": "http://localhost:3001",
+            "ANTHROPIC_AUTH_TOKEN": unified_key
+        }
+    }
+    claude_settings.write_text(json.dumps(settings_payload, indent=2), encoding="utf-8")
+
+    print("\nInstalling ECC...")
+    rc = run_cmd(["npx", "--yes", "ecc-universal", "setup", "--scope", "user", "--mode", "standard"], check=False)
+    if rc != 0:
+        print("[WARNING] ECC installation reported an error.")
+
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    print("\nInstalling Matt Pocock skills...")
+    mp_dir = skills_dir / "mattpocock-skills"
+    if not (mp_dir / ".git").exists():
+        run_cmd(["git", "clone", "https://github.com/mattpocock/skills", str(mp_dir)])
+
+    print("\nInstalling Superpowers...")
+    sp_dir = skills_dir / "superpowers"
+    if not (sp_dir / ".git").exists():
+        run_cmd(["git", "clone", "https://github.com/obra/superpowers", str(sp_dir)])
+
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    print("\nInstalling G0DM0D3...")
+    if not (godmode_dir / ".git").exists():
+        run_cmd(["git", "clone", "https://github.com/elder-plinius/G0DM0D3", str(godmode_dir)])
+
+    print("\nCreating G0DM0D3 gateway configuration...")
+    gateway_config = godmode_dir / "freellmapi-gateway.json"
+    gateway_payload = {
+        "provider": "freellmapi-local",
+        "baseUrl": "http://localhost:3001/v1",
+        "apiKey": unified_key,
+        "model": "auto"
+    }
+    gateway_config.write_text(json.dumps(gateway_payload, indent=2), encoding="utf-8")
+
+    # ==========================================================================
+    # INSTALL CLAUDE DESKTOP
+    # ==========================================================================
+    print("\n==================================================================")
+    print("INSTALLING CLAUDE DESKTOP")
+    print("==================================================================")
+    if system == "Windows":
+        if shutil.which("winget"):
+            rc = run_cmd(
+                ["winget", "install", "--id", "Anthropic.Claude", "-e", "--source", "winget",
+                 "--accept-package-agreements", "--accept-source-agreements"],
+                check=False
+            )
+            if rc != 0:
+                print("[WARNING] Claude Desktop installation was unsuccessful.")
+                print("Download manually from claude.com")
+        else:
+            print("[WARNING] WinGet unavailable. Install Claude Desktop manually: claude.com")
+    elif system == "Darwin":
+        if shutil.which("brew"):
+            rc = run_cmd(["brew", "install", "--cask", "claude"], check=False)
+            if rc != 0:
+                print("[WARNING] Claude Desktop cask install failed. Download from claude.com")
+        else:
+            print("[INFO] Download Claude Desktop manually: claude.com")
+    else:
+        print("[INFO] Official Claude Desktop is primarily for Windows/macOS. Check community builds or claude.com")
+
+    # ==========================================================================
+    # CLAUDE DESKTOP DEVELOPER MODE & GATEWAY CONFIGURATION
+    # ==========================================================================
+    print("\n==================================================================")
+    print("CLAUDE DESKTOP GATEWAY CONFIGURATION")
+    print("==================================================================")
+    desktop_dir = get_claude_desktop_dir()
+    desktop_dir.mkdir(parents=True, exist_ok=True)
+    dev_settings = desktop_dir / "developer_settings.json"
+    dev_settings.write_text(json.dumps({"allowDevTools": True}, indent=2), encoding="utf-8")
+    print("[SUCCESS] Claude Desktop Developer Mode enabled.")
+
+    if system == "Windows":
+        print("Configuring Claude Desktop Gateway via Registry...")
+        if configure_windows_registry(unified_key):
+            print("[SUCCESS] Gateway configured.")
+            print("[SUCCESS] Static API key configured.")
+            print("[SUCCESS] Unified API key imported from config.txt.")
+            print("\nClosing Claude Desktop before applying settings...")
+            subprocess.run(["taskkill", "/IM", "Claude.exe", "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(3)
+            print("Starting Claude Desktop...")
+            subprocess.Popen('start "" "claude://"', shell=True)
+    elif system == "Darwin":
+        subprocess.run(["killall", "Claude"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        subprocess.Popen(["open", "-a", "Claude"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    print("\n==================================================================")
+    print("CLAUDE DESKTOP DEVELOPER GATEWAY SETUP")
+    print("==================================================================")
+    print("1. Open Claude Desktop.")
+    print("2. Open Help - Troubleshooting.")
+    print("3. Enable Developer Mode, if supported by your version.")
+    print("4. Open Developer settings.")
+    print("5. Configure Third-Party Inference.")
+    print("6. Select Gateway if available.")
+    print("7. Set Gateway URL: http://localhost:3001")
+    print("8. Configure Bearer / static API key authentication.")
+    print("9. Use the UNIFIED_API_KEY stored in config.txt.")
+
+    print("\n==================================================================")
+    print("G0DM0D3 GATEWAY DETAILS")
+    print("==================================================================")
+    print(f'Repository:\n"{godmode_dir}"\n')
+    print(f'Configuration:\n"{gateway_config}"\n')
+    print("Gateway:\nhttp://localhost:3001/v1\n")
+    print(f'Inbox:\n"{inbox_dir}"\n')
+
+    print("==================================================================")
+    print("INSTALLATION COMPLETE")
+    print("==================================================================")
+    print(f'\nRun this whenever you want to start FreeLLMAPI:\nrun "{install_root / "run_freellmapi.bat"}"\nor "{install_root / "run_freellmapi.sh"}"')
+    print(f'Claude settings:\n"{claude_settings}"\n')
+    #: input("Press Enter to finish...")
+
+
+    run_script = install_root / "paperclip_setup.py"
+    res = subprocess.run([sys.executable, str(run_script), str(install_root)])
+    sys.exit(res.returncode)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print(f"\n[ERROR] Claude and plugin installation failed: {e}")
+        input("Press Enter to exit...")
+        sys.exit(1)
+'''
+
+
+
+# ==============================================================================
+# SCRIPT 4: paperclip_setup.py
+# ==============================================================================
+SCRIPT_4 = r'''#!/usr/bin/env python3
+"""
+Cross-platform Paperclip AI + FreeLLMAPI setup helper (Windows, macOS, Linux).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+CONFIG_FILE = HERE / "config.txt"
+SERVER_LOG = HERE / "paperclip-server.log"
+
+PAPERCLIP_URL = "http://127.0.0.1:3100"
+GATEWAY_URL = "http://127.0.0.1:3001/v1"
+COMPANY_NAME = "Shamim Company"
+AGENT_NAME = "CEO"
+SECRET_NAME = "FREELLMAPI_UNIFIED_KEY"
+PAPERCLIP_PACKAGE = "paperclipai@latest"
+
+
+def read_unified_api_key() -> str:
+    if not CONFIG_FILE.is_file():
+        raise FileNotFoundError(
+            f"Could not find {CONFIG_FILE}.\n"
+            "Place your existing config.txt in the same folder as this script."
+        )
+
+    for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")) or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        if key.strip() == "UNIFIED_API_KEY":
+            value = value.strip().strip('"').strip("'")
+            if value and value != "*****":
+                return value
+            raise ValueError("UNIFIED_API_KEY is empty or is only a masked placeholder.")
+
+    raise ValueError("UNIFIED_API_KEY was not found in config.txt.")
+
+
+def find_command(*names: str) -> str:
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    raise RuntimeError(
+        f"Could not find any of these commands: {', '.join(names)}. "
+        "Install Node.js LTS from https://nodejs.org and reopen the terminal."
+    )
+
+
+def _is_windows_admin() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _drop_privileges_if_sudo() -> None:
+    if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        import pwd
+    except ImportError:
+        return
+
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and sudo_user != "root":
+        pw = pwd.getpwnam(sudo_user)
+        os.environ["HOME"] = pw.pw_dir
+        os.environ["USER"] = pw.pw_name
+        os.environ["LOGNAME"] = pw.pw_name
+        if hasattr(os, "initgroups"):
+            os.initgroups(pw.pw_name, pw.pw_gid)
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+
+
+def api_request(
+    url: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+) -> Any:
+    req_headers = {"Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} on {method} {url}: {err_body}") from exc
+
+
+def is_paperclip_running() -> bool:
+    try:
+        api_request(f"{PAPERCLIP_URL}/api/companies", timeout=3)
+        return True
+    except Exception:
+        return False
+
+
+def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
+    """Wipe embedded Postgres db folder if a previous boot left it half-initialized."""
+    db_dir = instance_dir / "db"
+    if db_dir.is_dir() and not (db_dir / "global" / "pg_control").is_file():
+        print("[WARN] Incomplete embedded PostgreSQL folder detected; resetting db/...")
+        shutil.rmtree(db_dir, ignore_errors=True)
+
+
+def _clean_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["npm_config_yes"] = "true"
+    env["CI"] = "true"
+    return env
+
+
+def ensure_paperclip_ready() -> None:
+    if is_paperclip_running():
+        print("[OK] Paperclip is already running.")
+        return
+
+    npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
+    instance_dir = Path.home() / ".paperclip" / "instances" / "default"
+    config_json = instance_dir / "config.json"
+
+    _repair_corrupt_embedded_db(instance_dir)
+    env = _clean_env()
+
+    if not config_json.is_file():
+        print("[INFO] Running non-interactive Paperclip onboarding...")
+        if os.name == "nt" and _is_windows_admin():
+            cmd_line = f'cmd.exe /c ""{npx_cmd}" --yes {PAPERCLIP_PACKAGE} onboard --yes"'
+            subprocess.Popen(["explorer.exe", cmd_line])
+            for _ in range(60):
+                if config_json.is_file():
+                    break
+                time.sleep(1)
+        else:
+            subprocess.run(
+                [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "onboard", "--yes"],
+                env=env,
+                check=True,
+            )
+
+    print(f"[INFO] Starting Paperclip server (logs -> {SERVER_LOG.name})...")
+    log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
+
+    print("[INFO] Starting Paperclip server in a separate terminal...")
+    cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "run"]
+    proc = None
+    log_fp = None
+
+    if sys.platform == "win32":
+        # Launches a standard (non-admin) CMD window even if Python is running as Admin
+        cmd_str = subprocess.list2cmdline(cmd)
+        if _is_windows_admin():
+            subprocess.Popen(["runas", "/trustlevel:0x20000", f'cmd.exe /k "{cmd_str}"'])
+        else:
+            subprocess.Popen(
+                ["cmd.exe", "/k", cmd_str],
+                env=env,
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+    elif sys.platform == "darwin":
+        # Opens a new Terminal window on macOS
+        apple_script = f'tell application "Terminal" to do script "{" ".join(cmd)}"'
+        subprocess.Popen(["osascript", "-e", apple_script])
+    else:
+        # Runs detached in background on Linux
+        log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    for sec in range(1, 121):
+        time.sleep(1)
+        if proc is not None and proc.poll() is not None:
+            if log_fp:
+                log_fp.flush()
+            tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:] if SERVER_LOG.is_file() else ""
+            raise RuntimeError(
+                f"Paperclip exited early (code {proc.returncode}). Recent log:\n{tail}"
+            )
+        if is_paperclip_running():
+            print(f"[OK] Paperclip is running (booted in {sec}s).")
+            return
+        if sec % 15 == 0:
+            print(f" ...still waiting for Paperclip ({sec}s)")
+
+    if log_fp:
+        log_fp.flush()
+    tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:] if SERVER_LOG.is_file() else "Check the opened terminal window for server logs."
+    raise RuntimeError(
+        f"Paperclip API did not become available at {PAPERCLIP_URL} within 120s.\n"
+        f"Details:\n{tail}"
+    )
+
+
+def discover_model(api_key: str) -> str:
+    try:
+        headers = {
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {api_key}",
+        }
+        result = api_request(f"{GATEWAY_URL}/models", headers=headers, timeout=15)
+        data = result.get("data", []) if isinstance(result, dict) else []
+        if data and isinstance(data[0], dict) and data[0].get("id"):
+            return str(data[0]["id"])
+    except Exception:
+        print("[INFO] Automatic model discovery unavailable.")
+
+    model = input("Enter an exact FreeLLMAPI model ID: ").strip()
+    if not model:
+        raise ValueError("A valid model ID is required.")
+    return model
+
+
+def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict):
+        for k in keys:
+            if isinstance(response.get(k), list):
+                return response[k]
+        return [response] if response else []
+    return []
+
+
+def main() -> None:
+    _drop_privileges_if_sudo()
+    print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
+
+    api_key = read_unified_api_key()
+    print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
+
+    ensure_paperclip_ready()
+
+    model = discover_model(api_key)
+    print(f"[OK] Model selected: {model}")
+
+    companies_raw = api_request(f"{PAPERCLIP_URL}/api/companies")
+    companies = normalize_list(companies_raw, "companies", "data")
+    existing_company = next((c for c in companies if c.get("name") == COMPANY_NAME), None)
+
+    if existing_company:
+        company_id = existing_company["id"]
+        print(f"[OK] Existing company: {COMPANY_NAME} ({company_id})")
+    else:
+        new_company = api_request(
+            f"{PAPERCLIP_URL}/api/companies",
+            method="POST",
+            payload={
+                "name": COMPANY_NAME,
+                "description": "AI-powered company managed by Paperclip",
+            },
+        )
+        company_id = new_company["id"]
+        print(f"[OK] Created company: {COMPANY_NAME} ({company_id})")
+
+    secrets_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/secrets"
+    secrets = normalize_list(api_request(secrets_url), "secrets", "data")
+    existing_secret = next((s for s in secrets if s.get("name") == SECRET_NAME), None)
+
+    if existing_secret:
+        secret_id = existing_secret["id"]
+        print("[INFO] Existing API secret found. Keeping existing secret unchanged.")
+    else:
+        new_secret = api_request(
+            secrets_url,
+            method="POST",
+            payload={
+                "name": SECRET_NAME,
+                "value": api_key,
+                "description": "FreeLLMAPI unified key for Claude Code agents",
+            },
+        )
+        secret_id = new_secret["id"]
+        print("[OK] API key stored in Paperclip encrypted secrets.")
+
+    agents_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/agents"
+    agents = normalize_list(api_request(agents_url), "agents", "data")
+    existing_agent = next(
+        (
+            a
+            for a in agents
+            if a.get("name") == AGENT_NAME and a.get("role") == "ceo"
+        ),
+        None,
+    )
+
+    if existing_agent:
+        print(
+            f"[INFO] CEO already exists (ID: {existing_agent['id']}). Skipping creation."
+        )
+    else:
+        agent_payload = {
+            "name": AGENT_NAME,
+            "role": "ceo",
+            "title": "Chief Executive Officer",
+            "reportsTo": None,
+            "capabilities": (
+                "Company strategy, planning, task delegation and execution oversight."
+            ),
+            "adapterType": "claude_local",
+            "adapterConfig": {
+                "model": model,
+                "env": {
+                    "ANTHROPIC_BASE_URL": GATEWAY_URL,
+                    "ANTHROPIC_API_KEY": {
+                        "type": "secret_ref",
+                        "secretId": secret_id,
+                        "version": "latest",
+                    },
+                },
+            },
+            "runtimeConfig": {
+                "heartbeat": {
+                    "enabled": False,
+                }
+            },
+        }
+        new_agent = api_request(agents_url, method="POST", payload=agent_payload)
+        print(f"[OK] CEO agent created (ID: {new_agent.get('id')}).")
+
+    print("\n====================================")
+    print("PAPERCLIP SETUP FINISHED")
+    print("====================================")
+    print(f"Company : {COMPANY_NAME}")
+    print(f"Gateway : {GATEWAY_URL}")
+    print(f"Model   : {model}")
+    print("Adapter : claude_local")
+    print("Secret  : Encrypted in Paperclip")
+    print(f"\nOpen: {PAPERCLIP_URL}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"\n[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+'''
+
+
+
+# ==============================================================================
+# MASTER GENERATOR
+# ==============================================================================
+def main():
+    print("==================================================================")
+    print("FREE LLM API - CROSS-PLATFORM AUTOMATED SETUP")
+    print("==================================================================\n")
+    default_root = Path.home() / "AI-DevTeam"
+    user_input = input(f"Enter install folder (default {default_root}): ").strip()
+    if user_input:
+        target_root = Path(user_input.strip('"').strip("'")).expanduser().resolve()
+    else:
+        target_root = default_root.resolve()
+
+    try:
+        target_root.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        print(f"[ERROR] Cannot create installation folder: {e}")
+        sys.exit(1)
+
+    py1 = target_root / "1_install_freellmapi.py"
+    py2 = target_root / "first_freellmapi.py"
+    py3 = target_root / "3_install_claude_and_plugins.py"
+    py4 = target_root / "paperclip_setup.py"
+
+    try:
+        py1.write_text(SCRIPT_1.strip() + "\n", encoding="utf-8")
+        py2.write_text(SCRIPT_2.strip() + "\n", encoding="utf-8")
+        py3.write_text(SCRIPT_3.strip() + "\n", encoding="utf-8")
+        py4.write_text(SCRIPT_4.strip() + "\n", encoding="utf-8")
+        if os.name != "nt":
+            for script in (py1, py2, py3, py4):
+                script.chmod(0o755)
+    except Exception as e:
+        print(f"[ERROR] Could not generate installation scripts: {e}")
+        sys.exit(1)
+
+    print("\n==================================================================")
+    print("ALL THREE PYTHON INSTALLERS GENERATED")
+    print("==================================================================")
+    print(py1)
+    print(py2)
+    print(py3)
+    print(py4)
+    print("\nStarting FreeLLMAPI installation...\n")
+
+    res = subprocess.run([sys.executable, str(py1), str(target_root)])
+    if res.returncode != 0:
+        print("[ERROR] Initial installation failed.")
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()

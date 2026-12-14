@@ -701,16 +701,38 @@ def _drop_privileges_if_sudo() -> None:
     except ImportError:
         return
 
-    sudo_user = os.environ.get("SUDO_USER")
-    if sudo_user and sudo_user != "root":
-        pw = pwd.getpwnam(sudo_user)
-        os.environ["HOME"] = pw.pw_dir
-        os.environ["USER"] = pw.pw_name
-        os.environ["LOGNAME"] = pw.pw_name
-        if hasattr(os, "initgroups"):
-            os.initgroups(pw.pw_name, pw.pw_gid)
-        os.setgid(pw.pw_gid)
-        os.setuid(pw.pw_uid)
+    target_user = os.environ.get("SUDO_USER")
+
+    # If logged in directly as root (no SUDO_USER), create/use a 'paperclip' service user
+    if not target_user or target_user == "root":
+        target_user = "paperclip"
+        try:
+            pwd.getpwnam(target_user)
+        except KeyError:
+            if shutil.which("useradd"):
+                subprocess.run(["useradd", "-m", "-s", "/bin/bash", target_user], check=True)
+            elif shutil.which("adduser"):
+                subprocess.run(["adduser", "--disabled-password", "--gecos", "", target_user], check=True)
+            else:
+                raise RuntimeError("Running as root without SUDO_USER, and could not create a non-root user.")
+
+    pw = pwd.getpwnam(target_user)
+
+    # Ensure the script directory and log file can be written by the target user
+    try:
+        os.chown(HERE, pw.pw_uid, pw.pw_gid)
+        if SERVER_LOG.exists():
+            os.chown(SERVER_LOG, pw.pw_uid, pw.pw_gid)
+    except PermissionError:
+        pass
+
+    os.environ["HOME"] = pw.pw_dir
+    os.environ["USER"] = pw.pw_name
+    os.environ["LOGNAME"] = pw.pw_name
+    if hasattr(os, "initgroups"):
+        os.initgroups(pw.pw_name, pw.pw_gid)
+    os.setgid(pw.pw_gid)
+    os.setuid(pw.pw_uid)
 
 
 def api_request(
@@ -810,9 +832,10 @@ def ensure_paperclip_ready() -> None:
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
             )
     elif sys.platform == "darwin":
-        # Opens a new Terminal window on macOS
-        apple_script = f'tell application "Terminal" to do script "{" ".join(cmd)}"'
-        subprocess.Popen(["osascript", "-e", apple_script])
+        import shlex
+        quoted_cmd = " ".join(shlex.quote(arg) for arg in cmd)
+        apple_script = f'tell application "Terminal" to do script "{quoted_cmd}"'
+        subprocess.Popen(["osascript", "-e", apple_script], env=env)
     else:
         # Runs detached in background on Linux
         log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
@@ -991,6 +1014,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 '''
