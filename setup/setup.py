@@ -599,7 +599,12 @@ def main():
     print("==================================================================")
     print(f'\nRun this whenever you want to start FreeLLMAPI:\nrun "{install_root / "run_freellmapi.bat"}"\nor "{install_root / "run_freellmapi.sh"}"')
     print(f'Claude settings:\n"{claude_settings}"\n')
-    input("Press Enter to finish...")
+    #: input("Press Enter to finish...")
+
+
+    run_script = install_root / "paperclip_setup.py"
+    res = subprocess.run([sys.executable, str(run_script), str(install_root)])
+    sys.exit(res.returncode)
 
 if __name__ == "__main__":
     try:
@@ -609,6 +614,388 @@ if __name__ == "__main__":
         input("Press Enter to exit...")
         sys.exit(1)
 '''
+
+
+
+# ==============================================================================
+# SCRIPT 4: paperclip_setup.py
+# ==============================================================================
+SCRIPT_4 = r'''#!/usr/bin/env python3
+"""
+Cross-platform Paperclip AI + FreeLLMAPI setup helper (Windows, macOS, Linux).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+CONFIG_FILE = HERE / "config.txt"
+SERVER_LOG = HERE / "paperclip-server.log"
+
+PAPERCLIP_URL = "http://127.0.0.1:3100"
+GATEWAY_URL = "http://127.0.0.1:3001/v1"
+COMPANY_NAME = "Shamim Company"
+AGENT_NAME = "CEO"
+SECRET_NAME = "FREELLMAPI_UNIFIED_KEY"
+PAPERCLIP_PACKAGE = "paperclipai@latest"
+
+
+def read_unified_api_key() -> str:
+    if not CONFIG_FILE.is_file():
+        raise FileNotFoundError(
+            f"Could not find {CONFIG_FILE}.\n"
+            "Place your existing config.txt in the same folder as this script."
+        )
+
+    for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")) or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        if key.strip() == "UNIFIED_API_KEY":
+            value = value.strip().strip('"').strip("'")
+            if value and value != "*****":
+                return value
+            raise ValueError("UNIFIED_API_KEY is empty or is only a masked placeholder.")
+
+    raise ValueError("UNIFIED_API_KEY was not found in config.txt.")
+
+
+def find_command(*names: str) -> str:
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    raise RuntimeError(
+        f"Could not find any of these commands: {', '.join(names)}. "
+        "Install Node.js LTS from https://nodejs.org and reopen the terminal."
+    )
+
+
+def _is_windows_admin() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _drop_privileges_if_sudo() -> None:
+    if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        import pwd
+    except ImportError:
+        return
+
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and sudo_user != "root":
+        pw = pwd.getpwnam(sudo_user)
+        os.environ["HOME"] = pw.pw_dir
+        os.environ["USER"] = pw.pw_name
+        os.environ["LOGNAME"] = pw.pw_name
+        if hasattr(os, "initgroups"):
+            os.initgroups(pw.pw_name, pw.pw_gid)
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+
+
+def api_request(
+    url: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+) -> Any:
+    req_headers = {"Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} on {method} {url}: {err_body}") from exc
+
+
+def is_paperclip_running() -> bool:
+    try:
+        api_request(f"{PAPERCLIP_URL}/api/companies", timeout=3)
+        return True
+    except Exception:
+        return False
+
+
+def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
+    """Wipe embedded Postgres db folder if a previous boot left it half-initialized."""
+    db_dir = instance_dir / "db"
+    if db_dir.is_dir() and not (db_dir / "global" / "pg_control").is_file():
+        print("[WARN] Incomplete embedded PostgreSQL folder detected; resetting db/...")
+        shutil.rmtree(db_dir, ignore_errors=True)
+
+
+def _clean_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["npm_config_yes"] = "true"
+    env["CI"] = "true"
+    return env
+
+
+def ensure_paperclip_ready() -> None:
+    if is_paperclip_running():
+        print("[OK] Paperclip is already running.")
+        return
+
+    npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
+    instance_dir = Path.home() / ".paperclip" / "instances" / "default"
+    config_json = instance_dir / "config.json"
+
+    _repair_corrupt_embedded_db(instance_dir)
+    env = _clean_env()
+
+    if not config_json.is_file():
+        print("[INFO] Running non-interactive Paperclip onboarding...")
+        if os.name == "nt" and _is_windows_admin():
+            cmd_line = f'cmd.exe /c ""{npx_cmd}" --yes {PAPERCLIP_PACKAGE} onboard --yes"'
+            subprocess.Popen(["explorer.exe", cmd_line])
+            for _ in range(60):
+                if config_json.is_file():
+                    break
+                time.sleep(1)
+        else:
+            subprocess.run(
+                [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "onboard", "--yes"],
+                env=env,
+                check=True,
+            )
+
+    print(f"[INFO] Starting Paperclip server (logs -> {SERVER_LOG.name})...")
+    log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
+
+    print("[INFO] Starting Paperclip server in a separate terminal...")
+    cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "run"]
+    proc = None
+    log_fp = None
+
+    if sys.platform == "win32":
+        # Launches a standard (non-admin) CMD window even if Python is running as Admin
+        cmd_str = subprocess.list2cmdline(cmd)
+        if _is_windows_admin():
+            subprocess.Popen(["runas", "/trustlevel:0x20000", f'cmd.exe /k "{cmd_str}"'])
+        else:
+            subprocess.Popen(
+                ["cmd.exe", "/k", cmd_str],
+                env=env,
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+    elif sys.platform == "darwin":
+        # Opens a new Terminal window on macOS
+        apple_script = f'tell application "Terminal" to do script "{" ".join(cmd)}"'
+        subprocess.Popen(["osascript", "-e", apple_script])
+    else:
+        # Runs detached in background on Linux
+        log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    for sec in range(1, 121):
+        time.sleep(1)
+        if proc is not None and proc.poll() is not None:
+            if log_fp:
+                log_fp.flush()
+            tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:] if SERVER_LOG.is_file() else ""
+            raise RuntimeError(
+                f"Paperclip exited early (code {proc.returncode}). Recent log:\n{tail}"
+            )
+        if is_paperclip_running():
+            print(f"[OK] Paperclip is running (booted in {sec}s).")
+            return
+        if sec % 15 == 0:
+            print(f" ...still waiting for Paperclip ({sec}s)")
+
+    if log_fp:
+        log_fp.flush()
+    tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:] if SERVER_LOG.is_file() else "Check the opened terminal window for server logs."
+    raise RuntimeError(
+        f"Paperclip API did not become available at {PAPERCLIP_URL} within 120s.\n"
+        f"Details:\n{tail}"
+    )
+
+
+def discover_model(api_key: str) -> str:
+    try:
+        headers = {
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {api_key}",
+        }
+        result = api_request(f"{GATEWAY_URL}/models", headers=headers, timeout=15)
+        data = result.get("data", []) if isinstance(result, dict) else []
+        if data and isinstance(data[0], dict) and data[0].get("id"):
+            return str(data[0]["id"])
+    except Exception:
+        print("[INFO] Automatic model discovery unavailable.")
+
+    model = input("Enter an exact FreeLLMAPI model ID: ").strip()
+    if not model:
+        raise ValueError("A valid model ID is required.")
+    return model
+
+
+def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict):
+        for k in keys:
+            if isinstance(response.get(k), list):
+                return response[k]
+        return [response] if response else []
+    return []
+
+
+def main() -> None:
+    _drop_privileges_if_sudo()
+    print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
+
+    api_key = read_unified_api_key()
+    print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
+
+    ensure_paperclip_ready()
+
+    model = discover_model(api_key)
+    print(f"[OK] Model selected: {model}")
+
+    companies_raw = api_request(f"{PAPERCLIP_URL}/api/companies")
+    companies = normalize_list(companies_raw, "companies", "data")
+    existing_company = next((c for c in companies if c.get("name") == COMPANY_NAME), None)
+
+    if existing_company:
+        company_id = existing_company["id"]
+        print(f"[OK] Existing company: {COMPANY_NAME} ({company_id})")
+    else:
+        new_company = api_request(
+            f"{PAPERCLIP_URL}/api/companies",
+            method="POST",
+            payload={
+                "name": COMPANY_NAME,
+                "description": "AI-powered company managed by Paperclip",
+            },
+        )
+        company_id = new_company["id"]
+        print(f"[OK] Created company: {COMPANY_NAME} ({company_id})")
+
+    secrets_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/secrets"
+    secrets = normalize_list(api_request(secrets_url), "secrets", "data")
+    existing_secret = next((s for s in secrets if s.get("name") == SECRET_NAME), None)
+
+    if existing_secret:
+        secret_id = existing_secret["id"]
+        print("[INFO] Existing API secret found. Keeping existing secret unchanged.")
+    else:
+        new_secret = api_request(
+            secrets_url,
+            method="POST",
+            payload={
+                "name": SECRET_NAME,
+                "value": api_key,
+                "description": "FreeLLMAPI unified key for Claude Code agents",
+            },
+        )
+        secret_id = new_secret["id"]
+        print("[OK] API key stored in Paperclip encrypted secrets.")
+
+    agents_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/agents"
+    agents = normalize_list(api_request(agents_url), "agents", "data")
+    existing_agent = next(
+        (
+            a
+            for a in agents
+            if a.get("name") == AGENT_NAME and a.get("role") == "ceo"
+        ),
+        None,
+    )
+
+    if existing_agent:
+        print(
+            f"[INFO] CEO already exists (ID: {existing_agent['id']}). Skipping creation."
+        )
+    else:
+        agent_payload = {
+            "name": AGENT_NAME,
+            "role": "ceo",
+            "title": "Chief Executive Officer",
+            "reportsTo": None,
+            "capabilities": (
+                "Company strategy, planning, task delegation and execution oversight."
+            ),
+            "adapterType": "claude_local",
+            "adapterConfig": {
+                "model": model,
+                "env": {
+                    "ANTHROPIC_BASE_URL": GATEWAY_URL,
+                    "ANTHROPIC_API_KEY": {
+                        "type": "secret_ref",
+                        "secretId": secret_id,
+                        "version": "latest",
+                    },
+                },
+            },
+            "runtimeConfig": {
+                "heartbeat": {
+                    "enabled": False,
+                }
+            },
+        }
+        new_agent = api_request(agents_url, method="POST", payload=agent_payload)
+        print(f"[OK] CEO agent created (ID: {new_agent.get('id')}).")
+
+    print("\n====================================")
+    print("PAPERCLIP SETUP FINISHED")
+    print("====================================")
+    print(f"Company : {COMPANY_NAME}")
+    print(f"Gateway : {GATEWAY_URL}")
+    print(f"Model   : {model}")
+    print("Adapter : claude_local")
+    print("Secret  : Encrypted in Paperclip")
+    print(f"\nOpen: {PAPERCLIP_URL}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"\n[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+'''
+
+
 
 # ==============================================================================
 # MASTER GENERATOR
@@ -633,13 +1020,15 @@ def main():
     py1 = target_root / "1_install_freellmapi.py"
     py2 = target_root / "first_freellmapi.py"
     py3 = target_root / "3_install_claude_and_plugins.py"
+    py4 = target_root / "paperclip_setup.py"
 
     try:
         py1.write_text(SCRIPT_1.strip() + "\n", encoding="utf-8")
         py2.write_text(SCRIPT_2.strip() + "\n", encoding="utf-8")
         py3.write_text(SCRIPT_3.strip() + "\n", encoding="utf-8")
+        py4.write_text(SCRIPT_4.strip() + "\n", encoding="utf-8")
         if os.name != "nt":
-            for script in (py1, py2, py3):
+            for script in (py1, py2, py3, py4):
                 script.chmod(0o755)
     except Exception as e:
         print(f"[ERROR] Could not generate installation scripts: {e}")
@@ -651,6 +1040,7 @@ def main():
     print(py1)
     print(py2)
     print(py3)
+    print(py4)
     print("\nStarting FreeLLMAPI installation...\n")
 
     res = subprocess.run([sys.executable, str(py1), str(target_root)])
