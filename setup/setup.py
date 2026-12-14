@@ -694,6 +694,7 @@ def _is_windows_admin() -> bool:
 
 
 def _drop_privileges_if_sudo() -> None:
+    global SERVER_LOG
     if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
         return
     try:
@@ -703,7 +704,7 @@ def _drop_privileges_if_sudo() -> None:
 
     target_user = os.environ.get("SUDO_USER")
 
-    # If logged in directly as root (no SUDO_USER), create/use a 'paperclip' service user
+    # If logged in directly as root (no SUDO_USER), create/use a 'paperclip' user
     if not target_user or target_user == "root":
         target_user = "paperclip"
         try:
@@ -718,13 +719,9 @@ def _drop_privileges_if_sudo() -> None:
 
     pw = pwd.getpwnam(target_user)
 
-    # Ensure the script directory and log file can be written by the target user
-    try:
-        os.chown(HERE, pw.pw_uid, pw.pw_gid)
-        if SERVER_LOG.exists():
-            os.chown(SERVER_LOG, pw.pw_uid, pw.pw_gid)
-    except PermissionError:
-        pass
+    # Redirect SERVER_LOG to a directory writable by the non-root user (e.g., if HERE is inside /root)
+    if not os.access(HERE, os.W_OK) or str(HERE).startswith("/root"):
+        SERVER_LOG = Path("/tmp") / "paperclip-server.log"
 
     os.environ["HOME"] = pw.pw_dir
     os.environ["USER"] = pw.pw_name
@@ -733,6 +730,7 @@ def _drop_privileges_if_sudo() -> None:
         os.initgroups(pw.pw_name, pw.pw_gid)
     os.setgid(pw.pw_gid)
     os.setuid(pw.pw_uid)
+
 
 
 def api_request(
@@ -902,6 +900,10 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
 
 
 def main() -> None:
+    def main() -> None:
+    print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
+    api_key = read_unified_api_key()
+    print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
     _drop_privileges_if_sudo()
     print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
 
@@ -1014,7 +1016,6 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
-
 
 
 '''
