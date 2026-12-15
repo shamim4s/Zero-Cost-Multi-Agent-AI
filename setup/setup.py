@@ -333,6 +333,7 @@ import sys
 import sqlite3
 import platform
 import subprocess
+import configparser
 from pathlib import Path
 
 def refresh_env_paths():
@@ -379,6 +380,17 @@ def main():
     freellm_dir = install_root / "freellmapi"
     db_file = freellm_dir / "server" / "data" / "freeapi.db"
     config_file = install_root / "config.txt"
+
+    config = {}
+
+    for line in config_file.read_text().splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            config[key.strip()] = value.strip()
+
+    public_ip = config.get("PUBLIC_IP", "")
+    domain = config.get("DOMAIN", "")
+
 
     if not (freellm_dir / "package.json").exists():
         print("[ERROR] FreeLLMAPI installation not found.")
