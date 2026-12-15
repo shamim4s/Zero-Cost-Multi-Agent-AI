@@ -760,28 +760,96 @@ SECRET_NAME = "FREELLMAPI_UNIFIED_KEY"
 PAPERCLIP_PACKAGE = "paperclipai@latest"
 
 
-def read_unified_api_key() -> str:
+
+from urllib.parse import urlsplit
+
+
+def normalize_host(value: str) -> str:
+    value = (value or "").strip()
+
+    if not value:
+        return ""
+
+    parsed = urlsplit(
+        value if "://" in value else f"//{value}"
+    )
+
+    return (parsed.hostname or "").lower().rstrip(".")
+
+
+def get_paperclip_access_url() -> str:
+    if DOMAIN:
+        host = normalize_host(DOMAIN)
+    elif PUBLIC_IP:
+        host = normalize_host(PUBLIC_IP)
+    else:
+        host = "localhost"
+
+    return f"http://{host}:{PAPERCLIP_PORT}"
+
+
+def read_config() -> dict[str, str]:
     if not CONFIG_FILE.is_file():
         raise FileNotFoundError(
             f"Could not find {CONFIG_FILE}.\n"
             "Place your existing config.txt in the same folder as this script."
         )
 
-    for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
+    config = {
+        "UNIFIED_API_KEY": "",
+        "PUBLIC_IP": "",
+        "DOMAIN": "",
+        "PAPERCLIP_BOARD_TOKEN": "",
+    }
+
+    for raw_line in CONFIG_FILE.read_text(
+        encoding="utf-8-sig"
+    ).splitlines():
+
         line = raw_line.strip()
+
         if not line or line.startswith(("#", ";")) or "=" not in line:
             continue
 
         key, value = line.split("=", 1)
-        if key.strip() == "UNIFIED_API_KEY":
-            value = value.strip().strip('"').strip("'")
-            if value and value != "*****":
-                return value
-            raise ValueError(
-                "UNIFIED_API_KEY is empty or is only a masked placeholder."
-            )
 
-    raise ValueError("UNIFIED_API_KEY was not found in config.txt.")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+
+        if key in config:
+            config[key] = value
+
+    if (
+        not config["UNIFIED_API_KEY"]
+        or config["UNIFIED_API_KEY"] == "*****"
+    ):
+        raise ValueError(
+            "UNIFIED_API_KEY is empty or is only a masked placeholder."
+        )
+
+    return config
+
+
+# Runtime configuration values.
+UNIFIED_API_KEY = ""
+PUBLIC_IP = ""
+DOMAIN = ""
+PAPERCLIP_BOARD_TOKEN = ""
+
+
+def load_runtime_config() -> None:
+    global UNIFIED_API_KEY
+    global PUBLIC_IP
+    global DOMAIN
+    global PAPERCLIP_BOARD_TOKEN
+
+    config = read_config()
+
+    UNIFIED_API_KEY = config["UNIFIED_API_KEY"]
+    PUBLIC_IP = config["PUBLIC_IP"]
+    DOMAIN = config["DOMAIN"]
+    PAPERCLIP_BOARD_TOKEN = config["PAPERCLIP_BOARD_TOKEN"]
+
 
 
 def find_command(*names: str) -> str:
@@ -910,6 +978,7 @@ def _wrap_unix_non_root(
     )
 
 
+
 def api_request(
     url: str,
     method: str = "GET",
@@ -917,40 +986,82 @@ def api_request(
     headers: dict[str, str] | None = None,
     timeout: int = 15,
 ) -> Any:
-    req_headers = {"Accept": "application/json"}
+
+    req_headers = {
+        "Accept": "application/json"
+    }
+
     if headers:
         req_headers.update(headers)
 
+    # Only authenticate Paperclip API requests.
+    if url.startswith(PAPERCLIP_URL + "/"):
+
+        if not PAPERCLIP_BOARD_TOKEN:
+            raise RuntimeError(
+                "PAPERCLIP_BOARD_TOKEN is missing from config.txt. "
+                "Complete the initial Paperclip board authentication first."
+            )
+
+        req_headers["Authorization"] = (
+            f"Bearer {PAPERCLIP_BOARD_TOKEN}"
+        )
+
     data = None
+
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         req_headers["Content-Type"] = "application/json"
 
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers=req_headers,
+        method=method,
+    )
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(
+            req,
+            timeout=timeout,
+        ) as resp:
+
             body = resp.read().decode("utf-8")
+
             return json.loads(body) if body else {}
+
     except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code} on {method} {url}: {err_body}") from exc
+
+        err_body = exc.read().decode(
+            "utf-8",
+            errors="replace",
+        )
+
+        raise RuntimeError(
+            f"HTTP {exc.code} on {method} {url}: {err_body}"
+        ) from exc
 
 
 def is_paperclip_running() -> bool:
-    for base in (PAPERCLIP_URL, "http://localhost:3100"):
-        for path in ("/api/health", "/api/companies", "/"):
-            req = urllib.request.Request(f"{base}{path}", method="GET")
-            try:
-                with urllib.request.urlopen(req, timeout=2) as resp:
-                    if resp.status < 500:
-                        return True
-            except urllib.error.HTTPError as exc:
-                # Server is up and responding (e.g., 401/403/404)
-                if exc.code < 500:
-                    return True
-            except Exception:
-                continue
-    return False
+
+    url = f"{PAPERCLIP_URL}/api/health"
+
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(
+            req,
+            timeout=5,
+        ) as resp:
+
+            return 200 <= resp.status < 300
+
+    except Exception:
+        return False
 
 
 def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
@@ -988,13 +1099,16 @@ def _clean_env() -> dict[str, str]:
     return env
 
 
+
 def configure_paperclip_server(
     config_json: Path,
     non_root: tuple[str, str] | None,
 ) -> bool:
 
     if not config_json.is_file():
-        raise FileNotFoundError(f"Paperclip configuration not found: {config_json}")
+        raise FileNotFoundError(
+            f"Paperclip configuration not found: {config_json}"
+        )
 
     cfg = json.loads(config_json.read_text(encoding="utf-8"))
 
@@ -1006,6 +1120,7 @@ def configure_paperclip_server(
         "bind": "lan",
         "host": PAPERCLIP_HOST,
         "port": PAPERCLIP_PORT,
+        "serveUi": True,
     }
 
     changed = False
@@ -1015,15 +1130,42 @@ def configure_paperclip_server(
             server[key] = value
             changed = True
 
-    server.setdefault("allowedHostnames", [])
-    server.setdefault("serveUi", True)
+    # Add allowed hostnames without removing existing ones.
+    existing = server.get("allowedHostnames", [])
 
-    # Public base URL is not required for private deployment.
-    auth = cfg.get("auth", {})
+    if not isinstance(existing, list):
+        existing = []
 
-    if auth.get("baseUrlMode") == "explicit" and "publicBaseUrl" in auth:
-        auth.pop("baseUrlMode", None)
-        auth.pop("publicBaseUrl", None)
+    allowed = {
+        normalize_host(host)
+        for host in existing
+        if normalize_host(host)
+    }
+
+    required_hosts = [
+        DOMAIN,
+        PUBLIC_IP,
+        "localhost",
+        "127.0.0.1",
+    ]
+
+    for value in required_hosts:
+        host = normalize_host(value)
+
+        if host:
+            allowed.add(host)
+
+    new_allowed = sorted(allowed)
+
+    if server.get("allowedHostnames") != new_allowed:
+        server["allowedHostnames"] = new_allowed
+        changed = True
+
+    # Preserve automatic base URL mode.
+    auth = cfg.setdefault("auth", {})
+
+    if auth.get("baseUrlMode") != "auto":
+        auth["baseUrlMode"] = "auto"
         changed = True
 
     if changed:
@@ -1043,9 +1185,11 @@ def configure_paperclip_server(
                 pw.pw_gid,
             )
 
-        print("[OK] Paperclip configured for authenticated IP access.")
+        print("[OK] Paperclip configuration updated.")
+        print(f"[OK] Allowed hostnames: {', '.join(new_allowed)}")
 
     return changed
+
 
 
 def ensure_paperclip_ready() -> None:
@@ -1156,19 +1300,23 @@ def ensure_paperclip_ready() -> None:
     # 3. Configure Paperclip BEFORE startup
     # ------------------------------------------
 
-    configure_paperclip_server(
-        config_json,
-        non_root,
+    config_changed = configure_paperclip_server(
+    config_json,
+    non_root,
     )
 
-    # ------------------------------------------
-    # 4. Check if server is already running
-    # ------------------------------------------
-
     if is_paperclip_running():
+
         print("[INFO] Paperclip is already running.")
-        print("[WARN] Restart Paperclip to apply configuration changes.")
-        return
+
+    if config_changed:
+        raise RuntimeError(
+            "Paperclip configuration changed, but the existing "
+            "server is still running with its old settings.\n"
+            "Restart the Paperclip service and run this setup again."
+        )
+
+    return
 
     # ------------------------------------------
     # 5. Start Paperclip
@@ -1321,100 +1469,272 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
+
 def main() -> None:
+
+    global UNIFIED_API_KEY
+    global PUBLIC_IP
+    global DOMAIN
+    global PAPERCLIP_BOARD_TOKEN
+
     print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
 
-    # If invoked as root on Unix, start server first, then run API setup as the paperclip user
+    # ------------------------------------------
+    # 1. Load configuration
+    # ------------------------------------------
+
+    if "--configure-only" in sys.argv:
+
+        # Worker process: values arrive from parent.
+        UNIFIED_API_KEY = os.environ.get(
+            "PAPERCLIP_SETUP_API_KEY", ""
+        )
+
+        PUBLIC_IP = os.environ.get(
+            "PAPERCLIP_SETUP_PUBLIC_IP", ""
+        )
+
+        DOMAIN = os.environ.get(
+            "PAPERCLIP_SETUP_DOMAIN", ""
+        )
+
+        PAPERCLIP_BOARD_TOKEN = os.environ.get(
+            "PAPERCLIP_SETUP_BOARD_TOKEN", ""
+        )
+
+    else:
+
+        load_runtime_config()
+
+    if not UNIFIED_API_KEY:
+        raise RuntimeError("FreeLLMAPI key is missing.")
+
+    print("[OK] FreeLLMAPI key loaded.")
+
+    # ------------------------------------------
+    # 2. Start / configure Paperclip
+    # ------------------------------------------
+
     if "--configure-only" not in sys.argv:
-        api_key = read_unified_api_key()
-        print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
+
         ensure_paperclip_ready()
 
-        # <-- ADD THE WORKER HANDOFF BLOCK RIGHT HERE
         non_root = _ensure_non_root_user()
+
         if non_root:
-            worker_script = Path("/tmp/paperclip_setup_worker.py")
-            shutil.copy2(Path(__file__).resolve(), worker_script)
+
+            if not PAPERCLIP_BOARD_TOKEN:
+                raise RuntimeError(
+                    "Paperclip server is installed, but "
+                    "PAPERCLIP_BOARD_TOKEN is missing.\n"
+                    "Complete the one-time board authentication "
+                    "described in the setup instructions."
+                )
+
+            worker_script = Path(
+                "/tmp/paperclip_setup_worker.py"
+            )
+
+            shutil.copy2(
+                Path(__file__).resolve(),
+                worker_script,
+            )
+
             worker_script.chmod(0o755)
+
             env = _clean_env()
-            env["PAPERCLIP_SETUP_API_KEY"] = api_key
+
+            env["PAPERCLIP_SETUP_API_KEY"] = UNIFIED_API_KEY
+            env["PAPERCLIP_SETUP_PUBLIC_IP"] = PUBLIC_IP
+            env["PAPERCLIP_SETUP_DOMAIN"] = DOMAIN
+            env["PAPERCLIP_SETUP_BOARD_TOKEN"] = PAPERCLIP_BOARD_TOKEN
+
             env["HOME"] = non_root[1]
+
             wrapped = _wrap_unix_non_root(
-                [sys.executable, str(worker_script), "--configure-only"],
+                [
+                    sys.executable,
+                    str(worker_script),
+                    "--configure-only",
+                ],
                 non_root,
                 non_root[1],
             )
-            try:
-                subprocess.run(wrapped, env=env, cwd=non_root[1], check=True)
-            finally:
-                worker_script.unlink(missing_ok=True)
-            return
-    else:
-        api_key = os.environ["PAPERCLIP_SETUP_API_KEY"]
 
-    model = discover_model(api_key)
+            try:
+
+                subprocess.run(
+                    wrapped,
+                    env=env,
+                    cwd=non_root[1],
+                    check=True,
+                )
+
+            finally:
+
+                worker_script.unlink(missing_ok=True)
+
+            return
+
+    else:
+
+        if not PAPERCLIP_BOARD_TOKEN:
+            raise RuntimeError(
+                "Paperclip board token was not passed to the worker."
+            )
+
+    # ------------------------------------------
+    # 3. Discover FreeLLMAPI model
+    # ------------------------------------------
+
+    model = discover_model(UNIFIED_API_KEY)
+
     print(f"[OK] Model selected: {model}")
 
-    companies_raw = api_request(f"{PAPERCLIP_URL}/api/companies")
-    companies = normalize_list(companies_raw, "companies", "data")
+    # ------------------------------------------
+    # 4. Find or create company
+    # ------------------------------------------
+
+    companies_raw = api_request(
+        f"{PAPERCLIP_URL}/api/companies"
+    )
+
+    companies = normalize_list(
+        companies_raw,
+        "companies",
+        "data",
+    )
+
     existing_company = next(
-        (c for c in companies if c.get("name") == COMPANY_NAME), None
+        (
+            c for c in companies
+            if c.get("name") == COMPANY_NAME
+        ),
+        None,
     )
 
     if existing_company:
+
         company_id = existing_company["id"]
-        print(f"[OK] Existing company: {COMPANY_NAME} ({company_id})")
+
+        print(
+            f"[OK] Existing company: "
+            f"{COMPANY_NAME} ({company_id})"
+        )
+
     else:
+
         new_company = api_request(
             f"{PAPERCLIP_URL}/api/companies",
             method="POST",
             payload={
                 "name": COMPANY_NAME,
-                "description": "AI-powered company managed by Paperclip",
+                "description": (
+                    "AI-powered company managed by Paperclip"
+                ),
             },
         )
-        company_id = new_company["id"]
-        print(f"[OK] Created company: {COMPANY_NAME} ({company_id})")
 
-    secrets_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/secrets"
-    secrets = normalize_list(api_request(secrets_url), "secrets", "data")
-    existing_secret = next((s for s in secrets if s.get("name") == SECRET_NAME), None)
+        company_id = new_company["id"]
+
+        print(
+            f"[OK] Created company: "
+            f"{COMPANY_NAME} ({company_id})"
+        )
+
+    # ------------------------------------------
+    # 5. Find or create FreeLLMAPI secret
+    # ------------------------------------------
+
+    secrets_url = (
+        f"{PAPERCLIP_URL}/api/companies/"
+        f"{company_id}/secrets"
+    )
+
+    secrets = normalize_list(
+        api_request(secrets_url),
+        "secrets",
+        "data",
+    )
+
+    existing_secret = next(
+        (
+            s for s in secrets
+            if s.get("name") == SECRET_NAME
+        ),
+        None,
+    )
 
     if existing_secret:
+
         secret_id = existing_secret["id"]
-        print("[INFO] Existing API secret found. Keeping existing secret unchanged.")
+
+        print(
+            "[INFO] Existing FreeLLMAPI secret found."
+        )
+
     else:
+
         new_secret = api_request(
             secrets_url,
             method="POST",
             payload={
                 "name": SECRET_NAME,
-                "value": api_key,
-                "description": "FreeLLMAPI unified key for Claude Code agents",
+                "value": UNIFIED_API_KEY,
+                "description": (
+                    "FreeLLMAPI unified key "
+                    "for Claude Code agents"
+                ),
             },
         )
-        secret_id = new_secret["id"]
-        print("[OK] API key stored in Paperclip encrypted secrets.")
 
-    agents_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/agents"
-    agents = normalize_list(api_request(agents_url), "agents", "data")
+        secret_id = new_secret["id"]
+
+        print(
+            "[OK] FreeLLMAPI secret stored in Paperclip."
+        )
+
+    # ------------------------------------------
+    # 6. Find or create CEO agent
+    # ------------------------------------------
+
+    agents_url = (
+        f"{PAPERCLIP_URL}/api/companies/"
+        f"{company_id}/agents"
+    )
+
+    agents = normalize_list(
+        api_request(agents_url),
+        "agents",
+        "data",
+    )
+
     existing_agent = next(
-        (a for a in agents if a.get("name") == AGENT_NAME and a.get("role") == "ceo"),
+        (
+            a for a in agents
+            if a.get("name") == AGENT_NAME
+            and a.get("role") == "ceo"
+        ),
         None,
     )
 
     if existing_agent:
+
         print(
-            f"[INFO] CEO already exists (ID: {existing_agent['id']}). Skipping creation."
+            f"[INFO] CEO already exists "
+            f"(ID: {existing_agent['id']})."
         )
+
     else:
+
         agent_payload = {
             "name": AGENT_NAME,
             "role": "ceo",
             "title": "Chief Executive Officer",
             "reportsTo": None,
             "capabilities": (
-                "Company strategy, planning, task delegation and execution oversight."
+                "Company strategy, planning, task delegation "
+                "and execution oversight."
             ),
             "adapterType": "claude_local",
             "adapterConfig": {
@@ -1434,18 +1754,36 @@ def main() -> None:
                 }
             },
         }
-        new_agent = api_request(agents_url, method="POST", payload=agent_payload)
-        print(f"[OK] CEO agent created (ID: {new_agent.get('id')}).")
+
+        new_agent = api_request(
+            agents_url,
+            method="POST",
+            payload=agent_payload,
+        )
+
+        print(
+            f"[OK] CEO agent created "
+            f"(ID: {new_agent.get('id')})."
+        )
+
+    # ------------------------------------------
+    # 7. Finished
+    # ------------------------------------------
 
     print("\n====================================")
     print("PAPERCLIP SETUP FINISHED")
     print("====================================")
+
     print(f"Company : {COMPANY_NAME}")
     print(f"Gateway : {GATEWAY_URL}")
     print(f"Model   : {model}")
     print("Adapter : claude_local")
     print("Secret  : Encrypted in Paperclip")
-    print(f"\nOpen: {PAPERCLIP_URL}")
+
+    print(
+        f"\nOpen Paperclip: {get_paperclip_access_url()}"
+    )
+
 
 
 if __name__ == "__main__":
