@@ -147,11 +147,21 @@ def api_request(
 
 
 def is_paperclip_running() -> bool:
-    try:
-        api_request(f"{PAPERCLIP_URL}/api/companies", timeout=3)
-        return True
-    except Exception:
-        return False
+    for base in (PAPERCLIP_URL, "http://localhost:3100"):
+        for path in ("/api/health", "/api/companies", "/"):
+            req = urllib.request.Request(f"{base}{path}", method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=2) as resp:
+                    if resp.status < 500:
+                        return True
+            except urllib.error.HTTPError as exc:
+                # Server is up and responding (e.g., 401/403/404)
+                if exc.code < 500:
+                    return True
+            except Exception:
+                continue
+    return False
+
 
 
 def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
@@ -278,17 +288,32 @@ def discover_model(api_key: str) -> str:
             "x-api-key": api_key,
             "Authorization": f"Bearer {api_key}",
         }
-        result = api_request(f"{GATEWAY_URL}/models", headers=headers, timeout=15)
+        result = api_request(f"{GATEWAY_URL}/models", headers=headers, timeout=5)
         data = result.get("data", []) if isinstance(result, dict) else []
         if data and isinstance(data[0], dict) and data[0].get("id"):
             return str(data[0]["id"])
     except Exception:
-        print("[INFO] Automatic model discovery unavailable.")
+        pass
 
-    model = input("Enter an exact FreeLLMAPI model ID: ").strip()
-    if not model:
-        raise ValueError("A valid model ID is required.")
-    return model
+    # Check config.txt for MODEL / CLAUDE_MODEL before prompting interactively
+    if CONFIG_FILE.is_file():
+        for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")) or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() in ("MODEL", "CLAUDE_MODEL", "ANTHROPIC_MODEL"):
+                val = value.strip().strip('"').strip("'")
+                if val:
+                    return val
+
+    if not sys.stdin.isatty():
+        return "claude-sonnet-4-6"
+
+    print("[INFO] Automatic model discovery unavailable.", flush=True)
+    model = input("Enter an exact FreeLLMAPI model ID [claude-sonnet-4-6]: ").strip()
+    return model or "claude-sonnet-4-6"
+
 
 
 def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
