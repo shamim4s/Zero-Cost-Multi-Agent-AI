@@ -425,6 +425,8 @@ def main():
         f"INSTALL_ROOT={install_root}\n"
         f"FREELLM_DIR={freellm_dir}\n"
         f"UNIFIED_API_KEY={unified_key}\n"
+        f"PUBLIC_IP={public_ip}\n"
+        f"DOMAIN={domain}\n"
     )
     config_file.write_text(cfg_content, encoding="utf-8")
 
