@@ -270,7 +270,7 @@ def ensure_paperclip_ready() -> None:
         print("[INFO] Paperclip is already running.")
         print("[WARN] Restart Paperclip to apply remote-access settings.")
     return
-        return
+
 
     npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
     non_root = _ensure_non_root_user()
