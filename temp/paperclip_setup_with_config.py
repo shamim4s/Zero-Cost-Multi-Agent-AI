@@ -567,27 +567,34 @@ def ensure_paperclip_ready() -> None:
                 check=True,
             )
 
+    
     # ------------------------------------------
     # 3. Configure Paperclip BEFORE startup
     # ------------------------------------------
 
     config_changed = configure_paperclip_server(
-    config_json,
-    non_root,
+        config_json,
+        non_root,
     )
 
-    if is_paperclip_running():
+    paperclip_running = is_paperclip_running()
 
-        print("[INFO] Paperclip is already running.")
-
-    if config_changed:
-        raise RuntimeError(
-            "Paperclip configuration changed, but the existing "
-            "server is still running with its old settings.\n"
-            "Restart the Paperclip service and run this setup again."
+    if paperclip_running and config_changed:
+        print(
+            "[INFO] Paperclip configuration changed. "
+            "The existing server must be restarted."
         )
 
-    return
+        raise RuntimeError(
+            "Paperclip configuration changed while the server "
+            "was running. Stop the existing Paperclip process "
+            "and rerun this setup."
+        )
+
+    if paperclip_running:
+        print("[INFO] Paperclip is already running.")
+        return
+
 
     # ------------------------------------------
     # 5. Start Paperclip
@@ -629,12 +636,12 @@ def ensure_paperclip_ready() -> None:
         )
 
         proc = subprocess.Popen(
-            wrapped_cmd,
-            env=env,
-            cwd=str(base_home),
-            stdout=log_fp,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
+        wrapped_cmd,
+        env=env,
+        cwd="/home/paperclip" if non_root else str(base_home),
+        stdout=log_fp,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
         )
 
     # ------------------------------------------
