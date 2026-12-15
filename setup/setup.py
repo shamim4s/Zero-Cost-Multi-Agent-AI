@@ -704,23 +704,29 @@ def _drop_privileges_if_sudo() -> None:
 
     target_user = os.environ.get("SUDO_USER")
 
-    # If logged in directly as root (no SUDO_USER), create/use a 'paperclip' user
     if not target_user or target_user == "root":
         target_user = "paperclip"
         try:
             pwd.getpwnam(target_user)
         except KeyError:
             if shutil.which("useradd"):
-                subprocess.run(["useradd", "-m", "-s", "/bin/bash", target_user], check=True)
+                subprocess.run(
+                    ["useradd", "-m", "-s", "/bin/bash", target_user],
+                    check=True,
+                )
             elif shutil.which("adduser"):
-                subprocess.run(["adduser", "--disabled-password", "--gecos", "", target_user], check=True)
+                subprocess.run(
+                    ["adduser", "--disabled-password", "--gecos", "", target_user],
+                    check=True,
+                )
             else:
-                raise RuntimeError("Running as root without SUDO_USER, and could not create a non-root user.")
+                raise RuntimeError(
+                    "Running as root without SUDO_USER, and could not create a non-root user."
+                )
 
     pw = pwd.getpwnam(target_user)
 
-    # Redirect SERVER_LOG to a directory writable by the non-root user (e.g., if HERE is inside /root)
-    if not os.access(HERE, os.W_OK) or str(HERE).startswith("/root"):
+    if str(HERE).startswith("/root"):
         SERVER_LOG = Path("/tmp") / "paperclip-server.log"
 
     os.environ["HOME"] = pw.pw_dir
@@ -730,6 +736,9 @@ def _drop_privileges_if_sudo() -> None:
         os.initgroups(pw.pw_name, pw.pw_gid)
     os.setgid(pw.pw_gid)
     os.setuid(pw.pw_uid)
+
+    # Move working directory out of /root so child processes (npx/node) don't get EACCES
+    os.chdir(pw.pw_dir)
 
 
 
