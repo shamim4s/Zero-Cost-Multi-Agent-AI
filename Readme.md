@@ -141,3 +141,18 @@ To run hands-free background tasks:
 | **`Database not found: freeapi.db`** | FreeLLMAPI was started for the first time, but no provider keys were saved in the web UI yet. | Open `http://localhost:3001`, add at least one free provider key, save it, and then press a key in the `Run-freellmapi.bat` prompt. |
 | **Claude Desktop shows Sign In screen** | Developer Mode / Third-Party Gateway has not been enabled yet. | Use the top-left `☰` menu → **Help** → **Troubleshooting** → **Enable Developer Mode**, then configure **Gateway** under **Developer**. |
 | **`better-sqlite3` native error** | Missing Windows build tools or mismatched Node ABI version. | Inside `<INSTALL_ROOT>\freellmapi`, run `npm install bindings --no-save` followed by `npm rebuild better-sqlite3 --foreground-scripts`. |
+
+
+## some python fix
+```
+python3 -m py_compile setup_with_config.py
+
+pip install black
+
+python -m black 1_install_freellmapi.py
+```
+
+```
+sudo -u paperclip -H npx paperclipai doctor
+ps aux | grep -E 'paperclipai|embedded-postgres'
+```

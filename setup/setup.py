@@ -883,11 +883,11 @@ def _clean_env() -> dict[str, str]:
     env["CI"] = "true"
 
     env["PAPERCLIP_BIND"] = "lan"
-    env["HOST"] = "0.0.0.0"
+    env["HOST"] = PAPERCLIP_HOST
     env["PORT"] = str(PAPERCLIP_PORT)
 
     env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
-    env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "public"
+    env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
 
     if env.get("PAPERCLIP_PUBLIC_URL"):
         env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = (
@@ -895,6 +895,7 @@ def _clean_env() -> dict[str, str]:
         )
 
     return env
+
 
 
 def configure_paperclip_server(
@@ -915,9 +916,9 @@ def configure_paperclip_server(
 
     settings = {
         "deploymentMode": "authenticated",
-        "exposure": "public",
+        "exposure": "private",
         "bind": "lan",
-        "host": "0.0.0.0",
+        "host": PAPERCLIP_HOST,
         "port": PAPERCLIP_PORT,
     }
 
@@ -931,28 +932,16 @@ def configure_paperclip_server(
     server.setdefault("allowedHostnames", [])
     server.setdefault("serveUi", True)
 
-    # Configure public URL only when supplied.
-    public_url = os.environ.get(
-        "PAPERCLIP_PUBLIC_URL", ""
-    ).strip()
+    # Public base URL is not required for private deployment.
+    auth = cfg.get("auth", {})
 
-    if public_url:
-        if not public_url.startswith("https://"):
-            raise ValueError(
-                "PAPERCLIP_PUBLIC_URL must use HTTPS."
-            )
-
-        auth = cfg.setdefault("auth", {})
-
-        auth_settings = {
-            "baseUrlMode": "explicit",
-            "publicBaseUrl": public_url,
-        }
-
-        for key, value in auth_settings.items():
-            if auth.get(key) != value:
-                auth[key] = value
-                changed = True
+    if (
+        auth.get("baseUrlMode") == "explicit"
+        and "publicBaseUrl" in auth
+    ):
+        auth.pop("baseUrlMode", None)
+        auth.pop("publicBaseUrl", None)
+        changed = True
 
     if changed:
         config_json.write_text(
@@ -972,10 +961,11 @@ def configure_paperclip_server(
             )
 
         print(
-            "[OK] Paperclip network configuration updated."
+            "[OK] Paperclip configured for authenticated IP access."
         )
 
     return changed
+
 
 
 
