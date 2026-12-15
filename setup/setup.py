@@ -801,6 +801,28 @@ def _clean_env() -> dict[str, str]:
     return env
 
 
+def _force_local_trusted(config_json: Path, non_root: tuple[str, str] | None) -> bool:
+    """Ensure Paperclip config.json uses local_trusted mode; returns True if modified."""
+    if not config_json.is_file():
+        return False
+    try:
+        cfg = json.loads(config_json.read_text(encoding="utf-8"))
+        server_cfg = cfg.setdefault("server", {})
+        if server_cfg.get("deploymentMode") != "local_trusted":
+            server_cfg["deploymentMode"] = "local_trusted"
+            server_cfg["host"] = "127.0.0.1"
+            config_json.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            if non_root:
+                import pwd
+
+                pw = pwd.getpwnam(non_root[0])
+                os.chown(config_json, pw.pw_uid, pw.pw_gid)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def ensure_paperclip_ready() -> None:
     if is_paperclip_running():
         print("[OK] Paperclip is already running.")
@@ -836,6 +858,10 @@ def ensure_paperclip_ready() -> None:
                 cwd=str(base_home),
                 check=True,
             )
+
+    # <-- CALL IT RIGHT HERE before launching the server
+    if _force_local_trusted(config_json, non_root):
+        print("[INFO] Configured Paperclip server for local_trusted mode.")
 
     print("[INFO] Starting Paperclip server...")
     cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "run"]
@@ -951,10 +977,27 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
 
 def main() -> None:
     print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
-    api_key = read_unified_api_key()
-    print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
 
-    ensure_paperclip_ready()
+    # If invoked as root on Unix, start server first, then run API setup as the paperclip user
+    if "--configure-only" not in sys.argv:
+        api_key = read_unified_api_key()
+        print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
+        ensure_paperclip_ready()
+
+        non_root = _ensure_non_root_user()
+        if non_root:
+            env = _clean_env()
+            env["PAPERCLIP_SETUP_API_KEY"] = api_key
+            env["HOME"] = non_root[1]
+            wrapped = _wrap_unix_non_root(
+                [sys.executable, str(Path(__file__).resolve()), "--configure-only"],
+                non_root,
+                non_root[1],
+            )
+            subprocess.run(wrapped, env=env, cwd=non_root[1], check=True)
+            return
+    else:
+        api_key = os.environ["PAPERCLIP_SETUP_API_KEY"]
 
     model = discover_model(api_key)
     print(f"[OK] Model selected: {model}")
