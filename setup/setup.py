@@ -670,7 +670,9 @@ def read_unified_api_key() -> str:
             value = value.strip().strip('"').strip("'")
             if value and value != "*****":
                 return value
-            raise ValueError("UNIFIED_API_KEY is empty or is only a masked placeholder.")
+            raise ValueError(
+                "UNIFIED_API_KEY is empty or is only a masked placeholder."
+            )
 
     raise ValueError("UNIFIED_API_KEY was not found in config.txt.")
 
@@ -691,6 +693,7 @@ def _is_windows_admin() -> bool:
         return False
     try:
         import ctypes
+
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
@@ -720,33 +723,25 @@ def _start_windows_restricted(
             value = env.get(key)
 
             if value is not None:
-                env_commands.append(
-                    f'set "{key}={value}"'
-                )
+                env_commands.append(f'set "{key}={value}"')
 
-        env_commands.append(
-            f'cd /d "{cwd}"'
-        )
+        env_commands.append(f'cd /d "{cwd}"')
 
         env_commands.append(cmd_str)
 
         child_command = " && ".join(env_commands)
 
-        runas_command = (
-            'cmd.exe /d /k "'
-            + child_command
-            + '"'
-        )
+        runas_command = 'cmd.exe /d /k "' + child_command + '"'
 
-        print(
-            "[INFO] Opening restricted non-admin CMD..."
-        )
+        print("[INFO] Opening restricted non-admin CMD...")
 
-        subprocess.Popen([
-            "runas",
-            "/trustlevel:0x20000",
-            runas_command,
-        ])
+        subprocess.Popen(
+            [
+                "runas",
+                "/trustlevel:0x20000",
+                runas_command,
+            ]
+        )
 
         return None
 
@@ -792,7 +787,9 @@ def _ensure_non_root_user() -> tuple[str, str] | None:
     return pw.pw_name, pw.pw_dir
 
 
-def _wrap_unix_non_root(cmd: list[str], non_root: tuple[str, str] | None, home_dir: str) -> list[str]:
+def _wrap_unix_non_root(
+    cmd: list[str], non_root: tuple[str, str] | None, home_dir: str
+) -> list[str]:
     """Wrap command with runuser/sudo if Python is running as root."""
     if not non_root:
         return cmd
@@ -801,10 +798,9 @@ def _wrap_unix_non_root(cmd: list[str], non_root: tuple[str, str] | None, home_d
         return ["runuser", "-u", username, "--", "env", f"HOME={home_dir}", *cmd]
     if shutil.which("sudo"):
         return ["sudo", "-u", username, "-H", *cmd]
-    raise RuntimeError("Neither 'runuser' nor 'sudo' is available to drop root for Paperclip.")
-
-
-
+    raise RuntimeError(
+        "Neither 'runuser' nor 'sudo' is available to drop root for Paperclip."
+    )
 
 
 def api_request(
@@ -850,8 +846,6 @@ def is_paperclip_running() -> bool:
     return False
 
 
-
-
 def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
     """Check embedded PostgreSQL without deleting existing data."""
 
@@ -863,17 +857,9 @@ def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
     control_file = db_dir / "global" / "pg_control"
 
     if not control_file.is_file():
-        print(
-            "[WARN] PostgreSQL database appears incomplete."
-        )
-        print(
-            f"[WARN] Database preserved at: {db_dir}"
-        )
-        print(
-            "[WARN] Back up and investigate before attempting repair."
-        )
-
-
+        print("[WARN] PostgreSQL database appears incomplete.")
+        print(f"[WARN] Database preserved at: {db_dir}")
+        print("[WARN] Back up and investigate before attempting repair.")
 
 
 def _clean_env() -> dict[str, str]:
@@ -890,12 +876,9 @@ def _clean_env() -> dict[str, str]:
     env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
 
     if env.get("PAPERCLIP_PUBLIC_URL"):
-        env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = (
-            env["PAPERCLIP_PUBLIC_URL"]
-        )
+        env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = env["PAPERCLIP_PUBLIC_URL"]
 
     return env
-
 
 
 def configure_paperclip_server(
@@ -904,13 +887,9 @@ def configure_paperclip_server(
 ) -> bool:
 
     if not config_json.is_file():
-        raise FileNotFoundError(
-            f"Paperclip configuration not found: {config_json}"
-        )
+        raise FileNotFoundError(f"Paperclip configuration not found: {config_json}")
 
-    cfg = json.loads(
-        config_json.read_text(encoding="utf-8")
-    )
+    cfg = json.loads(config_json.read_text(encoding="utf-8"))
 
     server = cfg.setdefault("server", {})
 
@@ -935,10 +914,7 @@ def configure_paperclip_server(
     # Public base URL is not required for private deployment.
     auth = cfg.get("auth", {})
 
-    if (
-        auth.get("baseUrlMode") == "explicit"
-        and "publicBaseUrl" in auth
-    ):
+    if auth.get("baseUrlMode") == "explicit" and "publicBaseUrl" in auth:
         auth.pop("baseUrlMode", None)
         auth.pop("publicBaseUrl", None)
         changed = True
@@ -960,38 +936,22 @@ def configure_paperclip_server(
                 pw.pw_gid,
             )
 
-        print(
-            "[OK] Paperclip configured for authenticated IP access."
-        )
+        print("[OK] Paperclip configured for authenticated IP access.")
 
     return changed
-
-
-
-
 
 
 def ensure_paperclip_ready() -> None:
 
     non_root = _ensure_non_root_user()
 
-    base_home = (
-        Path(non_root[1])
-        if non_root
-        else Path.home()
-    )
+    base_home = Path(non_root[1]) if non_root else Path.home()
 
-    instance_dir = (
-        base_home / ".paperclip" / "instances" / "default"
-    )
+    instance_dir = base_home / ".paperclip" / "instances" / "default"
 
     config_json = instance_dir / "config.json"
 
-    npx_cmd = (
-        find_command("npx.cmd", "npx")
-        if os.name == "nt"
-        else find_command("npx")
-    )
+    npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
 
     env = _clean_env()
 
@@ -1010,6 +970,7 @@ def ensure_paperclip_ready() -> None:
         )
 
         import pwd
+
         pw = pwd.getpwnam(non_root[0])
 
         for root, dirs, files in os.walk(instance_root):
@@ -1049,9 +1010,7 @@ def ensure_paperclip_ready() -> None:
                     base_home,
                 )
 
-                print(
-                    "[INFO] Waiting for restricted-user onboarding..."
-                )
+                print("[INFO] Waiting for restricted-user onboarding...")
 
                 for sec in range(120):
                     if config_json.is_file():
@@ -1101,9 +1060,7 @@ def ensure_paperclip_ready() -> None:
 
     if is_paperclip_running():
         print("[INFO] Paperclip is already running.")
-        print(
-            "[WARN] Restart Paperclip to apply configuration changes."
-        )
+        print("[WARN] Restart Paperclip to apply configuration changes.")
         return
 
     # ------------------------------------------
@@ -1180,15 +1137,12 @@ def ensure_paperclip_ready() -> None:
                 log_fp.close()
 
             raise RuntimeError(
-                f"Paperclip exited with code {proc.returncode}.\n"
-                f"{tail}"
+                f"Paperclip exited with code {proc.returncode}.\n" f"{tail}"
             )
 
         if is_paperclip_running():
 
-            print(
-                f"[OK] Paperclip is running after {sec}s."
-            )
+            print(f"[OK] Paperclip is running after {sec}s.")
 
             if log_fp:
                 log_fp.close()
@@ -1196,9 +1150,7 @@ def ensure_paperclip_ready() -> None:
             return
 
         if sec % 15 == 0:
-            print(
-                f"[INFO] Waiting for Paperclip ({sec}s)..."
-            )
+            print(f"[INFO] Waiting for Paperclip ({sec}s)...")
 
     if log_fp:
         log_fp.flush()
@@ -1214,10 +1166,8 @@ def ensure_paperclip_ready() -> None:
     )
 
     raise RuntimeError(
-        "Paperclip API did not become available within 120 seconds.\n"
-        + tail
+        "Paperclip API did not become available within 120 seconds.\n" + tail
     )
-
 
 
 def discover_model(api_key: str) -> str:
@@ -1251,7 +1201,6 @@ def discover_model(api_key: str) -> str:
     print("[INFO] Automatic model discovery unavailable.", flush=True)
     model = input("Enter an exact FreeLLMAPI model ID [claude-sonnet-4-6]: ").strip()
     return model or "claude-sonnet-4-6"
-
 
 
 def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
@@ -1301,7 +1250,9 @@ def main() -> None:
 
     companies_raw = api_request(f"{PAPERCLIP_URL}/api/companies")
     companies = normalize_list(companies_raw, "companies", "data")
-    existing_company = next((c for c in companies if c.get("name") == COMPANY_NAME), None)
+    existing_company = next(
+        (c for c in companies if c.get("name") == COMPANY_NAME), None
+    )
 
     if existing_company:
         company_id = existing_company["id"]
@@ -1341,11 +1292,7 @@ def main() -> None:
     agents_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/agents"
     agents = normalize_list(api_request(agents_url), "agents", "data")
     existing_agent = next(
-        (
-            a
-            for a in agents
-            if a.get("name") == AGENT_NAME and a.get("role") == "ceo"
-        ),
+        (a for a in agents if a.get("name") == AGENT_NAME and a.get("role") == "ceo"),
         None,
     )
 
