@@ -800,10 +800,15 @@ def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
     env["npm_config_yes"] = "true"
     env["CI"] = "true"
+
+    # Enable LAN/VPN access
+    env["PAPERCLIP_BIND"] = "lan"
     env["HOST"] = PAPERCLIP_HOST
     env["PORT"] = str(PAPERCLIP_PORT)
+
     env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
     env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
+
     return env
 
 
@@ -828,45 +833,65 @@ def _force_local_trusted33(config_json: Path, non_root: tuple[str, str] | None) 
         pass
     return False
 
-def _force_local_trusted(config_json: Path, non_root: tuple[str, str] | None) -> bool:
-    """Configure Paperclip host, port, and authenticated mode for 0.0.0.0 binding."""
+def _force_local_trusted(
+    config_json: Path,
+    non_root: tuple[str, str] | None
+) -> bool:
+    """Configure Paperclip for authenticated LAN/VPN access."""
+
     if not config_json.is_file():
-        return False
-    try:
-        cfg = json.loads(config_json.read_text(encoding="utf-8"))
-        server_cfg = cfg.setdefault("server", {})
-        changed = False
+        raise FileNotFoundError(
+            f"Paperclip configuration not found: {config_json}"
+        )
 
-        if server_cfg.get("host") != PAPERCLIP_HOST:
-            server_cfg["host"] = PAPERCLIP_HOST
+    cfg = json.loads(config_json.read_text(encoding="utf-8"))
+    server_cfg = cfg.setdefault("server", {})
+
+    changed = False
+
+    settings = {
+        "bind": "lan",
+        "host": PAPERCLIP_HOST,
+        "port": PAPERCLIP_PORT,
+        "deploymentMode": "authenticated",
+        "exposure": "private",
+    }
+
+    for key, value in settings.items():
+        if server_cfg.get(key) != value:
+            server_cfg[key] = value
             changed = True
-        if server_cfg.get("port") != PAPERCLIP_PORT:
-            server_cfg["port"] = PAPERCLIP_PORT
-            changed = True
 
-        # Paperclip requires 'authenticated' mode when binding to 0.0.0.0
-        target_mode = "authenticated" if PAPERCLIP_HOST not in ("127.0.0.1", "localhost", "::1") else "local_trusted"
-        if server_cfg.get("deploymentMode") != target_mode:
-            server_cfg["deploymentMode"] = target_mode
-            if target_mode == "authenticated":
-                server_cfg.setdefault("exposure", "private")
-            changed = True
+    # Remove stale custom binding configuration.
+    if server_cfg.get("customBindHost") is not None:
+        server_cfg["customBindHost"] = None
+        changed = True
 
-        if changed:
-            config_json.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            if non_root:
-                import pwd
+    if changed:
+        config_json.write_text(
+            json.dumps(cfg, indent=2),
+            encoding="utf-8"
+        )
 
-                pw = pwd.getpwnam(non_root[0])
-                os.chown(config_json, pw.pw_uid, pw.pw_gid)
-        return changed
-    except Exception:
-        return False
+        if non_root:
+            import pwd
 
+            pw = pwd.getpwnam(non_root[0])
+            os.chown(
+                config_json,
+                pw.pw_uid,
+                pw.pw_gid
+            )
+
+        print("[OK] Paperclip configured for LAN/VPN access.")
+
+    return changed
 
 def ensure_paperclip_ready() -> None:
     if is_paperclip_running():
-        print("[OK] Paperclip is already running.")
+        print("[INFO] Paperclip is already running.")
+        print("[WARN] Restart Paperclip to apply remote-access settings.")
+    return
         return
 
     npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
@@ -902,7 +927,7 @@ def ensure_paperclip_ready() -> None:
 
     # <-- CALL IT RIGHT HERE before launching the server
     if _force_local_trusted(config_json, non_root):
-        print("[INFO] Configured Paperclip server for local_trusted mode.")
+        print("[INFO] Configured Paperclip for authenticated remote access.")
 
     print("[INFO] Starting Paperclip server...")
     cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "run"]
