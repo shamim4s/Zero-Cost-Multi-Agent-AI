@@ -693,17 +693,16 @@ def _is_windows_admin() -> bool:
         return False
 
 
-def _drop_privileges_if_sudo() -> None:
-    global SERVER_LOG
+def _ensure_non_root_user() -> tuple[str, str] | None:
+    """If running as root on Unix, ensure a non-root user exists and return (username, home_dir)."""
     if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
-        return
+        return None
     try:
         import pwd
     except ImportError:
-        return
+        return None
 
     target_user = os.environ.get("SUDO_USER")
-
     if not target_user or target_user == "root":
         target_user = "paperclip"
         try:
@@ -725,20 +724,21 @@ def _drop_privileges_if_sudo() -> None:
                 )
 
     pw = pwd.getpwnam(target_user)
+    return pw.pw_name, pw.pw_dir
 
-    if str(HERE).startswith("/root"):
-        SERVER_LOG = Path("/tmp") / "paperclip-server.log"
 
-    os.environ["HOME"] = pw.pw_dir
-    os.environ["USER"] = pw.pw_name
-    os.environ["LOGNAME"] = pw.pw_name
-    if hasattr(os, "initgroups"):
-        os.initgroups(pw.pw_name, pw.pw_gid)
-    os.setgid(pw.pw_gid)
-    os.setuid(pw.pw_uid)
+def _wrap_unix_non_root(cmd: list[str], non_root: tuple[str, str] | None, home_dir: str) -> list[str]:
+    """Wrap command with runuser/sudo if Python is running as root."""
+    if not non_root:
+        return cmd
+    username, _ = non_root
+    if shutil.which("runuser"):
+        return ["runuser", "-u", username, "--", "env", f"HOME={home_dir}", *cmd]
+    if shutil.which("sudo"):
+        return ["sudo", "-u", username, "-H", *cmd]
+    raise RuntimeError("Neither 'runuser' nor 'sudo' is available to drop root for Paperclip.")
 
-    # Move working directory out of /root so child processes (npx/node) don't get EACCES
-    os.chdir(pw.pw_dir)
+
 
 
 
@@ -797,7 +797,10 @@ def ensure_paperclip_ready() -> None:
         return
 
     npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
-    instance_dir = Path.home() / ".paperclip" / "instances" / "default"
+    non_root = _ensure_non_root_user()
+    base_home = Path(non_root[1]) if non_root else Path.home()
+
+    instance_dir = base_home / ".paperclip" / "instances" / "default"
     config_json = instance_dir / "config.json"
 
     _repair_corrupt_embedded_db(instance_dir)
@@ -805,33 +808,36 @@ def ensure_paperclip_ready() -> None:
 
     if not config_json.is_file():
         print("[INFO] Running non-interactive Paperclip onboarding...")
+        onboard_cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "onboard", "--yes"]
         if os.name == "nt" and _is_windows_admin():
-            cmd_line = f'cmd.exe /c ""{npx_cmd}" --yes {PAPERCLIP_PACKAGE} onboard --yes"'
-            subprocess.Popen(["explorer.exe", cmd_line])
+            onboard_str = subprocess.list2cmdline(onboard_cmd)
+            subprocess.Popen(
+                ["runas", "/trustlevel:0x20000", f'cmd.exe /c "{onboard_str}"']
+            )
             for _ in range(60):
                 if config_json.is_file():
                     break
                 time.sleep(1)
         else:
+            wrapped_onboard = _wrap_unix_non_root(onboard_cmd, non_root, str(base_home))
             subprocess.run(
-                [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "onboard", "--yes"],
+                wrapped_onboard,
                 env=env,
+                cwd=str(base_home),
                 check=True,
             )
 
-    print(f"[INFO] Starting Paperclip server (logs -> {SERVER_LOG.name})...")
-    log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
-
-    print("[INFO] Starting Paperclip server in a separate terminal...")
+    print("[INFO] Starting Paperclip server...")
     cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "run"]
     proc = None
     log_fp = None
 
     if sys.platform == "win32":
-        # Launches a standard (non-admin) CMD window even if Python is running as Admin
         cmd_str = subprocess.list2cmdline(cmd)
         if _is_windows_admin():
-            subprocess.Popen(["runas", "/trustlevel:0x20000", f'cmd.exe /k "{cmd_str}"'])
+            subprocess.Popen(
+                ["runas", "/trustlevel:0x20000", f'cmd.exe /k "{cmd_str}"']
+            )
         else:
             subprocess.Popen(
                 ["cmd.exe", "/k", cmd_str],
@@ -839,16 +845,18 @@ def ensure_paperclip_ready() -> None:
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
             )
     elif sys.platform == "darwin":
-        import shlex
-        quoted_cmd = " ".join(shlex.quote(arg) for arg in cmd)
+        wrapped_cmd = _wrap_unix_non_root(cmd, non_root, str(base_home))
+        quoted_cmd = " ".join(shlex.quote(arg) for arg in wrapped_cmd)
         apple_script = f'tell application "Terminal" to do script "{quoted_cmd}"'
         subprocess.Popen(["osascript", "-e", apple_script], env=env)
     else:
-        # Runs detached in background on Linux
+        wrapped_cmd = _wrap_unix_non_root(cmd, non_root, str(base_home))
+        print(f"[INFO] Logging server output to {SERVER_LOG}...")
         log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
         proc = subprocess.Popen(
-            cmd,
+            wrapped_cmd,
             env=env,
+            cwd=str(base_home),
             stdout=log_fp,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -859,7 +867,11 @@ def ensure_paperclip_ready() -> None:
         if proc is not None and proc.poll() is not None:
             if log_fp:
                 log_fp.flush()
-            tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:] if SERVER_LOG.is_file() else ""
+            tail = (
+                SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:]
+                if SERVER_LOG.is_file()
+                else ""
+            )
             raise RuntimeError(
                 f"Paperclip exited early (code {proc.returncode}). Recent log:\n{tail}"
             )
@@ -867,11 +879,15 @@ def ensure_paperclip_ready() -> None:
             print(f"[OK] Paperclip is running (booted in {sec}s).")
             return
         if sec % 15 == 0:
-            print(f" ...still waiting for Paperclip ({sec}s)")
+            print(f"       ...still waiting for Paperclip ({sec}s)")
 
     if log_fp:
         log_fp.flush()
-    tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:] if SERVER_LOG.is_file() else "Check the opened terminal window for server logs."
+    tail = (
+        SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:]
+        if SERVER_LOG.is_file()
+        else "Check the opened terminal window for server logs."
+    )
     raise RuntimeError(
         f"Paperclip API did not become available at {PAPERCLIP_URL} within 120s.\n"
         f"Details:\n{tail}"
@@ -910,10 +926,6 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
 
 def main() -> None:
     print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
-    api_key = read_unified_api_key()
-    print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
-    _drop_privileges_if_sudo()
-    
     api_key = read_unified_api_key()
     print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
 
