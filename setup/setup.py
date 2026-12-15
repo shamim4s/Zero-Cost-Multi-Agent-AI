@@ -642,7 +642,9 @@ HERE = Path(__file__).resolve().parent
 CONFIG_FILE = HERE / "config.txt"
 SERVER_LOG = HERE / "paperclip-server.log"
 
-PAPERCLIP_URL = "http://127.0.0.1:3100"
+PAPERCLIP_HOST = "0.0.0.0"
+PAPERCLIP_PORT = 3100  # Change to any specific port you want
+PAPERCLIP_URL = f"http://127.0.0.1:{PAPERCLIP_PORT}"
 GATEWAY_URL = "http://127.0.0.1:3001/v1"
 COMPANY_NAME = "Shamim Company"
 AGENT_NAME = "CEO"
@@ -798,10 +800,14 @@ def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
     env["npm_config_yes"] = "true"
     env["CI"] = "true"
+    env["HOST"] = PAPERCLIP_HOST
+    env["PORT"] = str(PAPERCLIP_PORT)
+    env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
+    env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
     return env
 
 
-def _force_local_trusted(config_json: Path, non_root: tuple[str, str] | None) -> bool:
+def _force_local_trusted33(config_json: Path, non_root: tuple[str, str] | None) -> bool:
     """Ensure Paperclip config.json uses local_trusted mode; returns True if modified."""
     if not config_json.is_file():
         return False
@@ -821,6 +827,41 @@ def _force_local_trusted(config_json: Path, non_root: tuple[str, str] | None) ->
     except Exception:
         pass
     return False
+
+def _force_local_trusted(config_json: Path, non_root: tuple[str, str] | None) -> bool:
+    """Configure Paperclip host, port, and authenticated mode for 0.0.0.0 binding."""
+    if not config_json.is_file():
+        return False
+    try:
+        cfg = json.loads(config_json.read_text(encoding="utf-8"))
+        server_cfg = cfg.setdefault("server", {})
+        changed = False
+
+        if server_cfg.get("host") != PAPERCLIP_HOST:
+            server_cfg["host"] = PAPERCLIP_HOST
+            changed = True
+        if server_cfg.get("port") != PAPERCLIP_PORT:
+            server_cfg["port"] = PAPERCLIP_PORT
+            changed = True
+
+        # Paperclip requires 'authenticated' mode when binding to 0.0.0.0
+        target_mode = "authenticated" if PAPERCLIP_HOST not in ("127.0.0.1", "localhost", "::1") else "local_trusted"
+        if server_cfg.get("deploymentMode") != target_mode:
+            server_cfg["deploymentMode"] = target_mode
+            if target_mode == "authenticated":
+                server_cfg.setdefault("exposure", "private")
+            changed = True
+
+        if changed:
+            config_json.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            if non_root:
+                import pwd
+
+                pw = pwd.getpwnam(non_root[0])
+                os.chown(config_json, pw.pw_uid, pw.pw_gid)
+        return changed
+    except Exception:
+        return False
 
 
 def ensure_paperclip_ready() -> None:
