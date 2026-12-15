@@ -13,6 +13,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,68 @@ def _is_windows_admin() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def _start_windows_restricted(
+    cmd: list[str],
+    env: dict[str, str],
+    cwd: Path,
+) -> subprocess.Popen | None:
+    """Launch a command in a restricted Windows terminal."""
+
+    cmd_str = subprocess.list2cmdline(cmd)
+
+    if _is_windows_admin():
+
+        env_commands = []
+
+        for key in (
+            "PAPERCLIP_BIND",
+            "PAPERCLIP_DEPLOYMENT_MODE",
+            "PAPERCLIP_DEPLOYMENT_EXPOSURE",
+            "PAPERCLIP_PUBLIC_URL",
+            "HOST",
+            "PORT",
+        ):
+            value = env.get(key)
+
+            if value is not None:
+                env_commands.append(
+                    f'set "{key}={value}"'
+                )
+
+        env_commands.append(
+            f'cd /d "{cwd}"'
+        )
+
+        env_commands.append(cmd_str)
+
+        child_command = " && ".join(env_commands)
+
+        runas_command = (
+            'cmd.exe /d /k "'
+            + child_command
+            + '"'
+        )
+
+        print(
+            "[INFO] Opening restricted non-admin CMD..."
+        )
+
+        subprocess.Popen([
+            "runas",
+            "/trustlevel:0x20000",
+            runas_command,
+        ])
+
+        return None
+
+    return subprocess.Popen(
+        ["cmd.exe", "/d", "/k", "call", cmd_str],
+        cwd=str(cwd),
+        env=env,
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+    )
 
 
 def _ensure_non_root_user() -> tuple[str, str] | None:
@@ -166,179 +229,308 @@ def is_paperclip_running() -> bool:
 
 
 
+
 def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
-    """Wipe embedded Postgres db folder if a previous boot left it half-initialized."""
+    """Check embedded PostgreSQL without deleting existing data."""
+
     db_dir = instance_dir / "db"
-    if db_dir.is_dir() and not (db_dir / "global" / "pg_control").is_file():
-        print("[WARN] Incomplete embedded PostgreSQL folder detected; resetting db/...")
-        shutil.rmtree(db_dir, ignore_errors=True)
+
+    if not db_dir.is_dir():
+        return
+
+    control_file = db_dir / "global" / "pg_control"
+
+    if not control_file.is_file():
+        print(
+            "[WARN] PostgreSQL database appears incomplete."
+        )
+        print(
+            f"[WARN] Database preserved at: {db_dir}"
+        )
+        print(
+            "[WARN] Back up and investigate before attempting repair."
+        )
+
+
 
 
 def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
+
     env["npm_config_yes"] = "true"
     env["CI"] = "true"
 
-    # Enable LAN/VPN access
     env["PAPERCLIP_BIND"] = "lan"
-    env["HOST"] = PAPERCLIP_HOST
+    env["HOST"] = "0.0.0.0"
     env["PORT"] = str(PAPERCLIP_PORT)
 
     env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
-    env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
+    env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "public"
+
+    if env.get("PAPERCLIP_PUBLIC_URL"):
+        env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = (
+            env["PAPERCLIP_PUBLIC_URL"]
+        )
 
     return env
 
 
-def _force_local_trusted33(config_json: Path, non_root: tuple[str, str] | None) -> bool:
-    """Ensure Paperclip config.json uses local_trusted mode; returns True if modified."""
-    if not config_json.is_file():
-        return False
-    try:
-        cfg = json.loads(config_json.read_text(encoding="utf-8"))
-        server_cfg = cfg.setdefault("server", {})
-        if server_cfg.get("deploymentMode") != "local_trusted":
-            server_cfg["deploymentMode"] = "local_trusted"
-            server_cfg["host"] = "127.0.0.1"
-            config_json.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            if non_root:
-                import pwd
-
-                pw = pwd.getpwnam(non_root[0])
-                os.chown(config_json, pw.pw_uid, pw.pw_gid)
-            return True
-    except Exception:
-        pass
-    return False
-
-def _force_local_trusted(
+def configure_paperclip_server(
     config_json: Path,
-    non_root: tuple[str, str] | None
+    non_root: tuple[str, str] | None,
 ) -> bool:
-    """Configure Paperclip for authenticated LAN/VPN access."""
 
     if not config_json.is_file():
         raise FileNotFoundError(
             f"Paperclip configuration not found: {config_json}"
         )
 
-    cfg = json.loads(config_json.read_text(encoding="utf-8"))
-    server_cfg = cfg.setdefault("server", {})
+    cfg = json.loads(
+        config_json.read_text(encoding="utf-8")
+    )
+
+    server = cfg.setdefault("server", {})
+
+    settings = {
+        "deploymentMode": "authenticated",
+        "exposure": "public",
+        "bind": "lan",
+        "host": "0.0.0.0",
+        "port": PAPERCLIP_PORT,
+    }
 
     changed = False
 
-    settings = {
-        "bind": "lan",
-        "host": PAPERCLIP_HOST,
-        "port": PAPERCLIP_PORT,
-        "deploymentMode": "authenticated",
-        "exposure": "private",
-    }
-
     for key, value in settings.items():
-        if server_cfg.get(key) != value:
-            server_cfg[key] = value
+        if server.get(key) != value:
+            server[key] = value
             changed = True
 
-    # Remove stale custom binding configuration.
-    if server_cfg.get("customBindHost") is not None:
-        server_cfg["customBindHost"] = None
-        changed = True
+    server.setdefault("allowedHostnames", [])
+    server.setdefault("serveUi", True)
+
+    # Configure public URL only when supplied.
+    public_url = os.environ.get(
+        "PAPERCLIP_PUBLIC_URL", ""
+    ).strip()
+
+    if public_url:
+        if not public_url.startswith("https://"):
+            raise ValueError(
+                "PAPERCLIP_PUBLIC_URL must use HTTPS."
+            )
+
+        auth = cfg.setdefault("auth", {})
+
+        auth_settings = {
+            "baseUrlMode": "explicit",
+            "publicBaseUrl": public_url,
+        }
+
+        for key, value in auth_settings.items():
+            if auth.get(key) != value:
+                auth[key] = value
+                changed = True
 
     if changed:
         config_json.write_text(
             json.dumps(cfg, indent=2),
-            encoding="utf-8"
+            encoding="utf-8",
         )
 
-        if non_root:
+        if non_root and os.name != "nt":
             import pwd
 
             pw = pwd.getpwnam(non_root[0])
+
             os.chown(
                 config_json,
                 pw.pw_uid,
-                pw.pw_gid
+                pw.pw_gid,
             )
 
-        print("[OK] Paperclip configured for LAN/VPN access.")
+        print(
+            "[OK] Paperclip network configuration updated."
+        )
 
     return changed
 
+
+
+
+
 def ensure_paperclip_ready() -> None:
+
     non_root = _ensure_non_root_user()
-    base_home = Path(non_root[1]) if non_root else Path.home()
 
-    instance_dir = base_home / ".paperclip" / "instances" / "default"
-    config_json = instance_dir / "config.json"
-    
-    if is_paperclip_running():
-        print("[INFO] Paperclip is already running.")
-        print("[WARN] Restart Paperclip to apply remote-access settings.")
-    return
+    base_home = (
+        Path(non_root[1])
+        if non_root
+        else Path.home()
+    )
 
+    instance_dir = (
+        base_home / ".paperclip" / "instances" / "default"
+    )
 
-    npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
-    non_root = _ensure_non_root_user()
-    base_home = Path(non_root[1]) if non_root else Path.home()
-
-    instance_dir = base_home / ".paperclip" / "instances" / "default"
     config_json = instance_dir / "config.json"
 
-    _repair_corrupt_embedded_db(instance_dir)
+    npx_cmd = (
+        find_command("npx.cmd", "npx")
+        if os.name == "nt"
+        else find_command("npx")
+    )
+
     env = _clean_env()
 
-    if not config_json.is_file():
-        print("[INFO] Running non-interactive Paperclip onboarding...")
-        onboard_cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "onboard", "--yes"]
-        if os.name == "nt" and _is_windows_admin():
-            onboard_str = subprocess.list2cmdline(onboard_cmd)
-            subprocess.Popen(
-                ["runas", "/trustlevel:0x20000", f'cmd.exe /c "{onboard_str}"']
+    print(f"[INFO] Paperclip home: {base_home}")
+
+    # ------------------------------------------
+    # 1. Ensure instance directory exists
+    # ------------------------------------------
+
+    if non_root:
+    instance_root = base_home / ".paperclip"
+
+    instance_root.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    import pwd
+    pw = pwd.getpwnam(non_root[0])
+
+    for root, dirs, files in os.walk(instance_root):
+        os.chown(root, pw.pw_uid, pw.pw_gid)
+
+        for filename in files:
+            os.chown(
+                os.path.join(root, filename),
+                pw.pw_uid,
+                pw.pw_gid,
             )
-            for _ in range(60):
-                if config_json.is_file():
-                    break
-                time.sleep(1)
+
+    # ------------------------------------------
+    # 2. Run onboarding if necessary
+    # ------------------------------------------
+
+    if not config_json.is_file():
+
+        print("[INFO] Paperclip onboarding required.")
+
+        onboard_cmd = [
+            npx_cmd,
+            "--yes",
+            PAPERCLIP_PACKAGE,
+            "onboard",
+            "--yes",
+        ]
+
+        if os.name == "nt":
+
+            if _is_windows_admin():
+                _start_windows_restricted(
+                    onboard_cmd,
+                    env,
+                    base_home,
+                )
+
+                print(
+                    "[INFO] Waiting for restricted-user onboarding..."
+                )
+
+                for sec in range(120):
+                    if config_json.is_file():
+                        break
+                    time.sleep(1)
+
+                if not config_json.is_file():
+                    raise RuntimeError(
+                        "Windows onboarding did not create config.json. "
+                        "Check the restricted CMD window."
+                    )
+
+            else:
+                subprocess.run(
+                    onboard_cmd,
+                    env=env,
+                    cwd=str(base_home),
+                    check=True,
+                )
+
         else:
-            wrapped_onboard = _wrap_unix_non_root(onboard_cmd, non_root, str(base_home))
+            wrapped = _wrap_unix_non_root(
+                onboard_cmd,
+                non_root,
+                str(base_home),
+            )
+
             subprocess.run(
-                wrapped_onboard,
+                wrapped,
                 env=env,
                 cwd=str(base_home),
                 check=True,
             )
 
-    # <-- CALL IT RIGHT HERE before launching the server
-    if _force_local_trusted(config_json, non_root):
-        print("[INFO] Configured Paperclip for authenticated remote access.")
+    # ------------------------------------------
+    # 3. Configure Paperclip BEFORE startup
+    # ------------------------------------------
+
+    configure_paperclip_server(
+        config_json,
+        non_root,
+    )
+
+    # ------------------------------------------
+    # 4. Check if server is already running
+    # ------------------------------------------
+
+    if is_paperclip_running():
+        print("[INFO] Paperclip is already running.")
+        print(
+            "[WARN] Restart Paperclip to apply configuration changes."
+        )
+        return
+
+    # ------------------------------------------
+    # 5. Start Paperclip
+    # ------------------------------------------
 
     print("[INFO] Starting Paperclip server...")
-    cmd = [npx_cmd, "--yes", PAPERCLIP_PACKAGE, "run"]
+
+    cmd = [
+        npx_cmd,
+        "--yes",
+        PAPERCLIP_PACKAGE,
+        "run",
+    ]
+
     proc = None
     log_fp = None
 
-    if sys.platform == "win32":
-        cmd_str = subprocess.list2cmdline(cmd)
-        if _is_windows_admin():
-            subprocess.Popen(
-                ["runas", "/trustlevel:0x20000", f'cmd.exe /k "{cmd_str}"']
-            )
-        else:
-            subprocess.Popen(
-                ["cmd.exe", "/k", cmd_str],
-                env=env,
-                creationflags=subprocess.CREATE_NEW_CONSOLE,
-            )
-    elif sys.platform == "darwin":
-        wrapped_cmd = _wrap_unix_non_root(cmd, non_root, str(base_home))
-        quoted_cmd = " ".join(shlex.quote(arg) for arg in wrapped_cmd)
-        apple_script = f'tell application "Terminal" to do script "{quoted_cmd}"'
-        subprocess.Popen(["osascript", "-e", apple_script], env=env)
+    if os.name == "nt":
+
+        proc = _start_windows_restricted(
+            cmd,
+            env,
+            base_home,
+        )
+
     else:
-        wrapped_cmd = _wrap_unix_non_root(cmd, non_root, str(base_home))
-        print(f"[INFO] Logging server output to {SERVER_LOG}...")
-        log_fp = open(SERVER_LOG, "w", encoding="utf-8", errors="replace")
+
+        wrapped_cmd = _wrap_unix_non_root(
+            cmd,
+            non_root,
+            str(base_home),
+        )
+
+        log_fp = open(
+            SERVER_LOG,
+            "a",
+            encoding="utf-8",
+            errors="replace",
+        )
+
         proc = subprocess.Popen(
             wrapped_cmd,
             env=env,
@@ -348,36 +540,70 @@ def ensure_paperclip_ready() -> None:
             start_new_session=True,
         )
 
+    # ------------------------------------------
+    # 6. Wait for Paperclip API
+    # ------------------------------------------
+
     for sec in range(1, 121):
+
         time.sleep(1)
+
         if proc is not None and proc.poll() is not None:
+
             if log_fp:
                 log_fp.flush()
+
             tail = (
-                SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:]
+                SERVER_LOG.read_text(
+                    encoding="utf-8",
+                    errors="replace",
+                )[-3000:]
                 if SERVER_LOG.is_file()
-                else ""
+                else "No server log available."
             )
+
+            if log_fp:
+                log_fp.close()
+
             raise RuntimeError(
-                f"Paperclip exited early (code {proc.returncode}). Recent log:\n{tail}"
+                f"Paperclip exited with code {proc.returncode}.\n"
+                f"{tail}"
             )
+
         if is_paperclip_running():
-            print(f"[OK] Paperclip is running (booted in {sec}s).")
+
+            print(
+                f"[OK] Paperclip is running after {sec}s."
+            )
+
+            if log_fp:
+                log_fp.close()
+
             return
+
         if sec % 15 == 0:
-            print(f"       ...still waiting for Paperclip ({sec}s)")
+            print(
+                f"[INFO] Waiting for Paperclip ({sec}s)..."
+            )
 
     if log_fp:
         log_fp.flush()
+        log_fp.close()
+
     tail = (
-        SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-1500:]
+        SERVER_LOG.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[-3000:]
         if SERVER_LOG.is_file()
-        else "Check the opened terminal window for server logs."
+        else "Check the Paperclip terminal window."
     )
+
     raise RuntimeError(
-        f"Paperclip API did not become available at {PAPERCLIP_URL} within 120s.\n"
-        f"Details:\n{tail}"
+        "Paperclip API did not become available within 120 seconds.\n"
+        + tail
     )
+
 
 
 def discover_model(api_key: str) -> str:
