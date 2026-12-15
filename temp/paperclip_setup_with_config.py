@@ -362,17 +362,24 @@ def main() -> None:
         print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
         ensure_paperclip_ready()
 
+        # <-- ADD THE WORKER HANDOFF BLOCK RIGHT HERE
         non_root = _ensure_non_root_user()
         if non_root:
+            worker_script = Path("/tmp/paperclip_setup_worker.py")
+            shutil.copy2(Path(__file__).resolve(), worker_script)
+            worker_script.chmod(0o755)
             env = _clean_env()
             env["PAPERCLIP_SETUP_API_KEY"] = api_key
             env["HOME"] = non_root[1]
             wrapped = _wrap_unix_non_root(
-                [sys.executable, str(Path(__file__).resolve()), "--configure-only"],
+                [sys.executable, str(worker_script), "--configure-only"],
                 non_root,
                 non_root[1],
             )
-            subprocess.run(wrapped, env=env, cwd=non_root[1], check=True)
+            try:
+                subprocess.run(wrapped, env=env, cwd=non_root[1], check=True)
+            finally:
+                worker_script.unlink(missing_ok=True)
             return
     else:
         api_key = os.environ["PAPERCLIP_SETUP_API_KEY"]
