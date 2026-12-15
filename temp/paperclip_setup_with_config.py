@@ -390,25 +390,27 @@ def ensure_paperclip_ready() -> None:
     # ------------------------------------------
 
     if non_root:
-    instance_root = base_home / ".paperclip"
+        instance_root = base_home / ".paperclip"
 
-    instance_root.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+        instance_root.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
 
-    import pwd
-    pw = pwd.getpwnam(non_root[0])
+        import pwd
+        pw = pwd.getpwnam(non_root[0])
 
-    for root, dirs, files in os.walk(instance_root):
-        os.chown(root, pw.pw_uid, pw.pw_gid)
+        for root, dirs, files in os.walk(instance_root):
+            os.chown(root, pw.pw_uid, pw.pw_gid)
 
-        for filename in files:
-            os.chown(
-                os.path.join(root, filename),
-                pw.pw_uid,
-                pw.pw_gid,
-            )
+            for filename in files:
+                file_path = os.path.join(root, filename)
+
+                os.chown(
+                    file_path,
+                    pw.pw_uid,
+                    pw.pw_gid,
+                )
 
     # ------------------------------------------
     # 2. Run onboarding if necessary
