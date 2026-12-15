@@ -12,7 +12,53 @@ import shutil
 import secrets
 import platform
 import subprocess
+import os
+import urllib.request
+import urllib.error
 from pathlib import Path
+
+def detect_public_ip():
+    """Detect the public IPv4 address."""
+    services = [
+        "https://api.ipify.org",
+        "https://ipv4.icanhazip.com",
+        "https://checkip.amazonaws.com",
+    ]
+
+    for url in services:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                ip = response.read().decode("utf-8").strip()
+
+                import ipaddress
+                address = ipaddress.ip_address(ip)
+
+                if address.version == 4 and address.is_global:
+                    return ip
+
+        except Exception:
+            continue
+
+    return None
+
+
+def ask_yes_no(prompt, default="Y"):
+    """Ask a Y/N question."""
+    while True:
+        answer = input(prompt).strip().lower()
+
+        if not answer:
+            return default.lower() == "y"
+
+        if answer in ("y", "yes"):
+            return True
+
+        if answer in ("n", "no"):
+            return False
+
+        print("Please enter Y or N.")
+
+
 
 def refresh_env_paths():
     system = platform.system()
@@ -77,6 +123,52 @@ def install_dependency(name):
             sys.exit(1)
 
 def main():
+    # 1. Detect public IP before asking installation directory
+    print("\nDetecting public IP address...")
+
+    detected_ip = detect_public_ip()
+
+    if detected_ip:
+        print(f"[OK] Detected public IP: {detected_ip}")
+    else:
+        print("[WARN] Could not automatically detect public IP.")
+
+    # 3. Confirm detected public IP
+    public_ip = ""
+
+    if detected_ip:
+        use_ip = ask_yes_no(
+            f"\nIs {detected_ip} your public IP? [Y/n]: ",
+            default="Y"
+        )
+
+        if use_ip:
+            public_ip = detected_ip
+        else:
+            public_ip = input(
+                "Enter your correct public IP (leave empty for None): "
+            ).strip()
+    else:
+        public_ip = input(
+            "Enter your public IP (leave empty for None): "
+        ).strip()
+
+    # 4. Ask for DNS domain
+    domain = input(
+        "\nDo you have a pointed domain/subdomain? [None]: "
+    ).strip()
+
+    if not domain:
+        domain = ""
+
+
+
+
+
+
+
+
+
     install_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "AI-DevTeam"
     install_root = install_root.expanduser().resolve()
     freellm_dir = install_root / "freellmapi"
@@ -145,6 +237,8 @@ def main():
             f"INSTALL_ROOT={install_root}\n"
             f"FREELLM_DIR={freellm_dir}\n"
             f"UNIFIED_API_KEY=\n"
+            f"PUBLIC_IP={public_ip}\n"
+            f"DOMAIN={domain}\n"
         )
         config_file.write_text(cfg_content, encoding="utf-8")
 
@@ -297,10 +391,9 @@ def main():
 
     start_gateway_terminal(freellm_dir)
 
-    print("\nOpen this address in your browser:\n")
+    print("\nOpen this address in your browser & check freellmapi server working or not\n")
     print("http://localhost:3001\n")
-    print("Add your provider API keys and initialize the database.\n")
-    input("After completing initialization, return here and press Enter...")
+    input("After completing checking, return here and press Enter...")
 
     if not db_file.exists():
         print(f'[ERROR] Database not found:\n"{db_file}"\nInitialize FreeLLMAPI first.')
