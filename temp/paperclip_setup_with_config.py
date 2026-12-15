@@ -278,13 +278,11 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
 
 
 def main() -> None:
-    def main() -> None:
     print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
     api_key = read_unified_api_key()
     print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
     _drop_privileges_if_sudo()
-    print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
-
+    
     api_key = read_unified_api_key()
     print("[OK] Loaded UNIFIED_API_KEY from config.txt.")
 
