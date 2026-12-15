@@ -888,6 +888,12 @@ def _force_local_trusted(
     return changed
 
 def ensure_paperclip_ready() -> None:
+    non_root = _ensure_non_root_user()
+    base_home = Path(non_root[1]) if non_root else Path.home()
+
+    instance_dir = base_home / ".paperclip" / "instances" / "default"
+    config_json = instance_dir / "config.json"
+    
     if is_paperclip_running():
         print("[INFO] Paperclip is already running.")
         print("[WARN] Restart Paperclip to apply remote-access settings.")
@@ -1176,7 +1182,6 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
-
 
 
 '''
