@@ -1052,30 +1052,28 @@ def _clean_env(base_home: Path) -> dict[str, str]:
 
 
 def _install_paperclip_cli(base_home: Path, non_root: tuple[str, str] | None, env: dict[str, str]) -> Path:
-    """Install paperclipai locally with --ignore-scripts to bypass broken optional postinstalls (opencode-ai)."""
+    """Install paperclipai locally with --ignore-scripts and always hydrate embedded-postgres symlinks."""
     cli_dir = base_home / ".paperclip-cli"
     ext = ".cmd" if os.name == "nt" else ""
     paperclip_bin = cli_dir / "node_modules" / ".bin" / f"paperclipai{ext}"
-
-    if paperclip_bin.is_file():
-        return paperclip_bin
-
-    print("[INFO] Installing Paperclip CLI locally (bypassing optional adapter postinstall scripts)...")
     npm_cmd = find_command("npm.cmd", "npm") if os.name == "nt" else find_command("npm")
     node_cmd = find_command("node.exe", "node") if os.name == "nt" else find_command("node")
 
-    install_cmd = _wrap_unix_non_root(
-        [npm_cmd, "install", "--prefix", str(cli_dir), PAPERCLIP_PACKAGE, "--ignore-scripts"],
-        non_root,
-        str(base_home),
-    )
-    res = subprocess.run(install_cmd, env=env, cwd=str(base_home), text=True, capture_output=True)
-    if res.returncode != 0:
-        raise RuntimeError(
-            f"npm install failed (exit {res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    if not paperclip_bin.is_file():
+        print("[INFO] Installing Paperclip CLI locally (bypassing optional adapter postinstall scripts)...")
+        install_cmd = _wrap_unix_non_root(
+            [npm_cmd, "install", "--prefix", str(cli_dir), PAPERCLIP_PACKAGE, "--ignore-scripts"],
+            non_root,
+            str(base_home),
         )
+        res = subprocess.run(install_cmd, env=env, cwd=str(base_home), text=True, capture_output=True)
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"npm install failed (exit {res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+            )
+        print("[OK] Paperclip CLI installed.")
 
-    # Hydrate embedded-postgres symlinks required for local database startup
+    # Always hydrate embedded-postgres symlinks (even on existing installs)
     pg_modules = cli_dir / "node_modules" / "@embedded-postgres"
     if pg_modules.is_dir():
         for script in pg_modules.glob("*/scripts/hydrate-symlinks.js"):
@@ -1087,8 +1085,8 @@ def _install_paperclip_cli(base_home: Path, non_root: tuple[str, str] | None, en
     if not paperclip_bin.is_file():
         raise RuntimeError(f"Expected binary not found after install: {paperclip_bin}")
 
-    print("[OK] Paperclip CLI installed.")
     return paperclip_bin
+
 
 
 def configure_paperclip_server(
@@ -1205,6 +1203,10 @@ def start_paperclip_server(
     tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-3000:] if SERVER_LOG.is_file() else ""
     raise RuntimeError("Paperclip API did not become available within 120 seconds.\n" + tail)
 
+def _clean_incomplete_pg_dir(config_json: Path) -> None:
+    db_dir = config_json.parent / "db"
+    if db_dir.is_dir() and not (db_dir / "PG_VERSION").is_file():
+        shutil.rmtree(db_dir, ignore_errors=True)
 
 def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[str, str]]:
     non_root = _ensure_non_root_user()
@@ -1276,6 +1278,7 @@ def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[s
     if is_paperclip_running() and changed:
         _stop_existing_paperclip(non_root)
 
+    _clean_incomplete_pg_dir(config_json)
     start_paperclip_server(paperclip_bin, base_home, non_root, env)
     return paperclip_bin, config_json, non_root, env
 
