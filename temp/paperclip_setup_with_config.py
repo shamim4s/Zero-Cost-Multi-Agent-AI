@@ -244,16 +244,18 @@ def _wrap_unix_non_root(
     username, _ = non_root
 
     if shutil.which("runuser"):
-        return [
-            "runuser",
-            "-u", username,
-            "--",
-            "chdir", home_dir,
-            "env",
-            f"HOME={home_dir}",
-            f"NPM_CONFIG_CACHE={home_dir}/.npm",
-            *cmd,
-        ]
+    return [
+        "runuser",
+        "-u",
+        username,
+        "--",
+        "env",
+        f"HOME={home_dir}",
+        f"USER={username}",
+        f"LOGNAME={username}",
+        f"NPM_CONFIG_CACHE={home_dir}/.npm",
+        *cmd,
+    ]
 
     if shutil.which("sudo"):
         return [
@@ -377,6 +379,9 @@ def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
 
 def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
+    if os.name != "nt" and os.geteuid() == 0:
+    env["HOME"] = "/home/paperclip"
+    env["NPM_CONFIG_CACHE"] = "/home/paperclip/.npm"
 
     env["npm_config_yes"] = "true"
     env["CI"] = "true"
@@ -518,7 +523,16 @@ def ensure_paperclip_ready() -> None:
 
     env = _clean_env()
 
+    # Force Paperclip and npm to use the dedicated user's home.
+    if non_root:
+        env["HOME"] = str(base_home)
+        env["USER"] = non_root[0]
+        env["LOGNAME"] = non_root[0]
+        env["NPM_CONFIG_CACHE"] = str(base_home / ".npm")
+
     print(f"[INFO] Paperclip home: {base_home}")
+    print(f"[INFO] Paperclip HOME environment: {env.get('HOME')}")
+    print(f"[INFO] Paperclip working directory: {base_home}")
 
     # ------------------------------------------
     # 1. Ensure instance directory exists
@@ -604,6 +618,10 @@ def ensure_paperclip_ready() -> None:
                 non_root,
                 str(base_home),
             )
+            print("[DEBUG] Onboarding command:", wrapped)
+            print("[DEBUG] Onboarding HOME:", env.get("HOME"))
+            print("[DEBUG] Onboarding NPM cache:", env.get("NPM_CONFIG_CACHE"))
+            print("[DEBUG] Onboarding CWD:", base_home)
 
             subprocess.run(
                 wrapped,
