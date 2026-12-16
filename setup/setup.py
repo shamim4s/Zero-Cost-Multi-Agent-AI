@@ -970,7 +970,7 @@ def _wrap_unix_non_root(
         return cmd
     username, _ = non_root
     if shutil.which("runuser"):
-        return ["runuser", "-u", username, "--", "env", f"HOME={home_dir}", *cmd]
+        return ["runuser", "-u", username, "--", "env", f"HOME={home_dir}", f"NPM_CONFIG_CACHE={home_dir}/.npm", *cmd,]
     if shutil.which("sudo"):
         return ["sudo", "-u", username, "-H", *cmd]
     raise RuntimeError(
@@ -1174,16 +1174,33 @@ def configure_paperclip_server(
             encoding="utf-8",
         )
 
-        if non_root and os.name != "nt":
-            import pwd
+            # 1. Ensure Paperclip and npm directories exist
+    if non_root:
+        import pwd
 
-            pw = pwd.getpwnam(non_root[0])
+        username = non_root[0]
+        pw = pwd.getpwnam(username)
 
-            os.chown(
-                config_json,
-                pw.pw_uid,
-                pw.pw_gid,
-            )
+        directories = [
+            base_home / ".paperclip",
+            base_home / ".npm",
+        ]
+
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
+
+            for root, dirs, files in os.walk(directory):
+                os.chown(root, pw.pw_uid, pw.pw_gid)
+
+                for dirname in dirs:
+                    path = os.path.join(root, dirname)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+                for filename in files:
+                    path = os.path.join(root, filename)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+        print("[OK] Paperclip and npm directory permissions verified.")
 
         print("[OK] Paperclip configuration updated.")
         print(f"[OK] Allowed hostnames: {', '.join(new_allowed)}")
@@ -1212,29 +1229,33 @@ def ensure_paperclip_ready() -> None:
     # 1. Ensure instance directory exists
     # ------------------------------------------
 
+        # 1. Ensure Paperclip and npm directories exist
     if non_root:
-        instance_root = base_home / ".paperclip"
-
-        instance_root.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
         import pwd
 
-        pw = pwd.getpwnam(non_root[0])
+        username = non_root[0]
+        pw = pwd.getpwnam(username)
 
-        for root, dirs, files in os.walk(instance_root):
-            os.chown(root, pw.pw_uid, pw.pw_gid)
+        directories = [
+            base_home / ".paperclip",
+            base_home / ".npm",
+        ]
 
-            for filename in files:
-                file_path = os.path.join(root, filename)
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
 
-                os.chown(
-                    file_path,
-                    pw.pw_uid,
-                    pw.pw_gid,
-                )
+            for root, dirs, files in os.walk(directory):
+                os.chown(root, pw.pw_uid, pw.pw_gid)
+
+                for dirname in dirs:
+                    path = os.path.join(root, dirname)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+                for filename in files:
+                    path = os.path.join(root, filename)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+        print("[OK] Paperclip and npm directory permissions verified.")
 
     # ------------------------------------------
     # 2. Run onboarding if necessary

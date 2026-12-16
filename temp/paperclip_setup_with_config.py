@@ -500,29 +500,33 @@ def ensure_paperclip_ready() -> None:
     # 1. Ensure instance directory exists
     # ------------------------------------------
 
+        # 1. Ensure Paperclip and npm directories exist
     if non_root:
-        instance_root = base_home / ".paperclip"
-
-        instance_root.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
         import pwd
 
-        pw = pwd.getpwnam(non_root[0])
+        username = non_root[0]
+        pw = pwd.getpwnam(username)
 
-        for root, dirs, files in os.walk(instance_root):
-            os.chown(root, pw.pw_uid, pw.pw_gid)
+        directories = [
+            base_home / ".paperclip",
+            base_home / ".npm",
+        ]
 
-            for filename in files:
-                file_path = os.path.join(root, filename)
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
 
-                os.chown(
-                    file_path,
-                    pw.pw_uid,
-                    pw.pw_gid,
-                )
+            for root, dirs, files in os.walk(directory):
+                os.chown(root, pw.pw_uid, pw.pw_gid)
+
+                for dirname in dirs:
+                    path = os.path.join(root, dirname)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+                for filename in files:
+                    path = os.path.join(root, filename)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+        print("[OK] Paperclip and npm directory permissions verified.")
 
     # ------------------------------------------
     # 2. Run onboarding if necessary
