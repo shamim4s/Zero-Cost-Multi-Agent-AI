@@ -236,14 +236,38 @@ def _ensure_non_root_user() -> tuple[str, str] | None:
 def _wrap_unix_non_root(
     cmd: list[str], non_root: tuple[str, str] | None, home_dir: str
 ) -> list[str]:
-    """Wrap command with runuser/sudo if Python is running as root."""
+    """Wrap command with runuser/sudo and set the correct working environment."""
+
     if not non_root:
         return cmd
+
     username, _ = non_root
+
     if shutil.which("runuser"):
-        return ["runuser", "-u", username, "--", "env", f"HOME={home_dir}", f"NPM_CONFIG_CACHE={home_dir}/.npm", *cmd,]
+        return [
+            "runuser",
+            "-u", username,
+            "--",
+            "chdir", home_dir,
+            "env",
+            f"HOME={home_dir}",
+            f"NPM_CONFIG_CACHE={home_dir}/.npm",
+            *cmd,
+        ]
+
     if shutil.which("sudo"):
-        return ["sudo", "-u", username, "-H", *cmd]
+        return [
+            "sudo",
+            "-u", username,
+            "-H",
+            "sh",
+            "-c",
+            'cd "$1" && shift && exec "$@"',
+            "paperclip-setup",
+            home_dir,
+            *cmd,
+        ]
+
     raise RuntimeError(
         "Neither 'runuser' nor 'sudo' is available to drop root for Paperclip."
     )
