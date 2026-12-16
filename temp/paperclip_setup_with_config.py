@@ -483,23 +483,19 @@ def configure_paperclip_server(
         pw = pwd.getpwnam(username)
 
         directories = [
+            base_home,
             base_home / ".paperclip",
             base_home / ".npm",
         ]
 
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)
-
+            os.chown(directory, pw.pw_uid, pw.pw_gid)
             for root, dirs, files in os.walk(directory):
-                os.chown(root, pw.pw_uid, pw.pw_gid)
-
-                for dirname in dirs:
-                    path = os.path.join(root, dirname)
-                    os.chown(path, pw.pw_uid, pw.pw_gid)
-
-                for filename in files:
-                    path = os.path.join(root, filename)
-                    os.chown(path, pw.pw_uid, pw.pw_gid)
+                for name in dirs:
+                    os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid)
+                for name in files:
+                    os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid)
 
         print("[OK] Paperclip and npm directory permissions verified.")
 
@@ -543,7 +539,10 @@ def ensure_paperclip_ready() -> None:
     if non_root:
         import pwd
 
-        username = non_root[0]
+        username, home_str = non_root
+        _ensure_user_owned_dir(base_home, username)
+        _ensure_user_owned_dir(base_home / ".paperclip", username)
+        _ensure_user_owned_dir(base_home / ".npm", username)
         pw = pwd.getpwnam(username)
 
         directories = [

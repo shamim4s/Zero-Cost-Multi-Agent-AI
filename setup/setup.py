@@ -465,269 +465,47 @@ if __name__ == "__main__":
     main()
 '''
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # ==============================================================================
 # SCRIPT 3: 3_install_claude_and_plugins.py
 # ==============================================================================
-SCRIPT_3 = r'''import os
-import sys
-import json
-import time
-import shutil
-import platform
-import subprocess
-from pathlib import Path
-
-def refresh_env_paths():
-    system = platform.system()
-    extra_paths = []
-    if system == "Windows":
-        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
-        appdata = os.environ.get("APPDATA", "")
-        extra_paths = [
-            os.path.join(pf, "nodejs"),
-            os.path.join(appdata, "npm"),
-            os.path.join(pf, "Git", "cmd"),
-        ]
-    elif system == "Darwin":
-        extra_paths = ["/opt/homebrew/bin", "/usr/local/bin"]
-    else:
-        extra_paths = ["/usr/local/bin", os.path.expanduser("~/.npm-global/bin")]
-
-    current_path = os.environ.get("PATH", "")
-    for p in extra_paths:
-        if p and os.path.isdir(p) and p not in current_path:
-            current_path = f"{p}{os.pathsep}{current_path}"
-    os.environ["PATH"] = current_path
-
-def run_cmd(cmd, cwd=None, check=True):
-    use_shell = (platform.system() == "Windows")
-    result = subprocess.run(cmd, cwd=cwd, shell=use_shell)
-    if check and result.returncode != 0:
-        raise RuntimeError(f"Command failed: {' '.join(cmd) if isinstance(cmd, list) else cmd}")
-    return result.returncode
-
-def get_claude_desktop_dir():
-    system = platform.system()
-    if system == "Windows":
-        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "Claude"
-    elif system == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "Claude"
-    else:
-        return Path.home() / ".config" / "Claude"
-
-def configure_windows_registry(unified_key):
-    import winreg
-    reg_path = r"SOFTWARE\Policies\Claude"
-    try:
-        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_path)
-        winreg.SetValueEx(key, "inferenceProvider", 0, winreg.REG_SZ, "gateway")
-        winreg.SetValueEx(key, "inferenceCredentialKind", 0, winreg.REG_SZ, "static")
-        winreg.SetValueEx(key, "inferenceGatewayBaseUrl", 0, winreg.REG_SZ, "http://localhost:3001")
-        winreg.SetValueEx(key, "inferenceGatewayApiKey", 0, winreg.REG_SZ, unified_key)
-        winreg.SetValueEx(key, "inferenceGatewayAuthScheme", 0, winreg.REG_SZ, "bearer")
-        winreg.CloseKey(key)
-        return True
-    except Exception as e:
-        print(f"[ERROR] Could not configure Windows Registry: {e}")
-        return False
-
-def main():
-    refresh_env_paths()
-    system = platform.system()
-    install_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "AI-DevTeam"
-    install_root = install_root.expanduser().resolve()
-    freellm_dir = install_root / "freellmapi"
-    config_file = install_root / "config.txt"
-    claude_dir = Path.home() / ".claude"
-    skills_dir = claude_dir / "skills"
-    inbox_dir = install_root / "inbox"
-    godmode_dir = install_root / "G0DM0D3"
-
-    if not config_file.exists():
-        print(f'[ERROR] Config file not found:\n"{config_file}"')
-        sys.exit(1)
-
-    unified_key = None
-    for line in config_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("UNIFIED_API_KEY="):
-            unified_key = line.split("=", 1)[1].strip()
-            break
-
-    if not unified_key:
-        print("[ERROR] UNIFIED_API_KEY is missing or empty.")
-        print("Run first_freellmapi.py and initialize the database first.")
-        sys.exit(1)
-
-    os.environ["UNIFIED_API_KEY"] = unified_key
-    print("[SUCCESS] Unified API key loaded from config.txt.")
-    print("==================================================================")
-    print("CLAUDE CODE INSTALLATION")
-    print("==================================================================")
-
-    if not shutil.which("node") or not shutil.which("npm"):
-        print("[ERROR] Node.js or npm is missing.")
-        sys.exit(1)
-
-    run_cmd(["npm", "install", "-g", "@anthropic-ai/claude-code"])
-    refresh_env_paths()
-
-    if not shutil.which("claude"):
-        print("[WARNING] Claude Code executable not immediately found in PATH.")
-
-    print("\nConfiguring FreeLLMAPI for Claude...")
-    rc = run_cmd(
-        ["npx", "--yes", "freellmapi", "setup-claude", "--url", "http://localhost:3001", "--api-key", unified_key],
-        cwd=freellm_dir,
-        check=False
-    )
-    if rc != 0:
-        print("[WARNING] Automatic Claude configuration reported an error.")
-
-    claude_dir.mkdir(parents=True, exist_ok=True)
-    claude_settings = claude_dir / "settings.json"
-    settings_payload = {
-        "env": {
-            "ANTHROPIC_BASE_URL": "http://localhost:3001",
-            "ANTHROPIC_AUTH_TOKEN": unified_key
-        }
-    }
-    claude_settings.write_text(json.dumps(settings_payload, indent=2), encoding="utf-8")
-
-    print("\nInstalling ECC...")
-    rc = run_cmd(["npx", "--yes", "ecc-universal", "setup", "--scope", "user", "--mode", "standard"], check=False)
-    if rc != 0:
-        print("[WARNING] ECC installation reported an error.")
-
-    skills_dir.mkdir(parents=True, exist_ok=True)
-    print("\nInstalling Matt Pocock skills...")
-    mp_dir = skills_dir / "mattpocock-skills"
-    if not (mp_dir / ".git").exists():
-        run_cmd(["git", "clone", "https://github.com/mattpocock/skills", str(mp_dir)])
-
-    print("\nInstalling Superpowers...")
-    sp_dir = skills_dir / "superpowers"
-    if not (sp_dir / ".git").exists():
-        run_cmd(["git", "clone", "https://github.com/obra/superpowers", str(sp_dir)])
-
-    inbox_dir.mkdir(parents=True, exist_ok=True)
-    print("\nInstalling G0DM0D3...")
-    if not (godmode_dir / ".git").exists():
-        run_cmd(["git", "clone", "https://github.com/elder-plinius/G0DM0D3", str(godmode_dir)])
-
-    print("\nCreating G0DM0D3 gateway configuration...")
-    gateway_config = godmode_dir / "freellmapi-gateway.json"
-    gateway_payload = {
-        "provider": "freellmapi-local",
-        "baseUrl": "http://localhost:3001/v1",
-        "apiKey": unified_key,
-        "model": "auto"
-    }
-    gateway_config.write_text(json.dumps(gateway_payload, indent=2), encoding="utf-8")
-
-    # ==========================================================================
-    # INSTALL CLAUDE DESKTOP
-    # ==========================================================================
-    print("\n==================================================================")
-    print("INSTALLING CLAUDE DESKTOP")
-    print("==================================================================")
-    if system == "Windows":
-        if shutil.which("winget"):
-            rc = run_cmd(
-                ["winget", "install", "--id", "Anthropic.Claude", "-e", "--source", "winget",
-                 "--accept-package-agreements", "--accept-source-agreements"],
-                check=False
-            )
-            if rc != 0:
-                print("[WARNING] Claude Desktop installation was unsuccessful.")
-                print("Download manually from claude.com")
-        else:
-            print("[WARNING] WinGet unavailable. Install Claude Desktop manually: claude.com")
-    elif system == "Darwin":
-        if shutil.which("brew"):
-            rc = run_cmd(["brew", "install", "--cask", "claude"], check=False)
-            if rc != 0:
-                print("[WARNING] Claude Desktop cask install failed. Download from claude.com")
-        else:
-            print("[INFO] Download Claude Desktop manually: claude.com")
-    else:
-        print("[INFO] Official Claude Desktop is primarily for Windows/macOS. Check community builds or claude.com")
-
-    # ==========================================================================
-    # CLAUDE DESKTOP DEVELOPER MODE & GATEWAY CONFIGURATION
-    # ==========================================================================
-    print("\n==================================================================")
-    print("CLAUDE DESKTOP GATEWAY CONFIGURATION")
-    print("==================================================================")
-    desktop_dir = get_claude_desktop_dir()
-    desktop_dir.mkdir(parents=True, exist_ok=True)
-    dev_settings = desktop_dir / "developer_settings.json"
-    dev_settings.write_text(json.dumps({"allowDevTools": True}, indent=2), encoding="utf-8")
-    print("[SUCCESS] Claude Desktop Developer Mode enabled.")
-
-    if system == "Windows":
-        print("Configuring Claude Desktop Gateway via Registry...")
-        if configure_windows_registry(unified_key):
-            print("[SUCCESS] Gateway configured.")
-            print("[SUCCESS] Static API key configured.")
-            print("[SUCCESS] Unified API key imported from config.txt.")
-            print("\nClosing Claude Desktop before applying settings...")
-            subprocess.run(["taskkill", "/IM", "Claude.exe", "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(3)
-            print("Starting Claude Desktop...")
-            subprocess.Popen('start "" "claude://"', shell=True)
-    elif system == "Darwin":
-        subprocess.run(["killall", "Claude"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(2)
-        subprocess.Popen(["open", "-a", "Claude"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    print("\n==================================================================")
-    print("CLAUDE DESKTOP DEVELOPER GATEWAY SETUP")
-    print("==================================================================")
-    print("1. Open Claude Desktop.")
-    print("2. Open Help - Troubleshooting.")
-    print("3. Enable Developer Mode, if supported by your version.")
-    print("4. Open Developer settings.")
-    print("5. Configure Third-Party Inference.")
-    print("6. Select Gateway if available.")
-    print("7. Set Gateway URL: http://localhost:3001")
-    print("8. Configure Bearer / static API key authentication.")
-    print("9. Use the UNIFIED_API_KEY stored in config.txt.")
-
-    print("\n==================================================================")
-    print("G0DM0D3 GATEWAY DETAILS")
-    print("==================================================================")
-    print(f'Repository:\n"{godmode_dir}"\n')
-    print(f'Configuration:\n"{gateway_config}"\n')
-    print("Gateway:\nhttp://localhost:3001/v1\n")
-    print(f'Inbox:\n"{inbox_dir}"\n')
-
-    print("==================================================================")
-    print("INSTALLATION COMPLETE")
-    print("==================================================================")
-    print(f'\nRun this whenever you want to start FreeLLMAPI:\nrun "{install_root / "run_freellmapi.bat"}"\nor "{install_root / "run_freellmapi.sh"}"')
-    print(f'Claude settings:\n"{claude_settings}"\n')
-    #: input("Press Enter to finish...")
-
-
-    run_script = install_root / "paperclip_setup.py"
-    res = subprocess.run([sys.executable, str(run_script), str(install_root)])
-    sys.exit(res.returncode)
-
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception as e:
-        print(f"\n[ERROR] Claude and plugin installation failed: {e}")
-        input("Press Enter to exit...")
-        sys.exit(1)
-'''
-
-
-
-# ==============================================================================
-# SCRIPT 4: paperclip_setup.py
-# ==============================================================================
-SCRIPT_4 = r'''#!/usr/bin/env python3
+SCRIPT_3 = r'''#!/usr/bin/env python3
 """
 Cross-platform Paperclip AI + FreeLLMAPI setup helper (Windows, macOS, Linux).
 """
@@ -1212,23 +990,19 @@ def configure_paperclip_server(
         pw = pwd.getpwnam(username)
 
         directories = [
+            base_home,
             base_home / ".paperclip",
             base_home / ".npm",
         ]
 
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)
-
+            os.chown(directory, pw.pw_uid, pw.pw_gid)
             for root, dirs, files in os.walk(directory):
-                os.chown(root, pw.pw_uid, pw.pw_gid)
-
-                for dirname in dirs:
-                    path = os.path.join(root, dirname)
-                    os.chown(path, pw.pw_uid, pw.pw_gid)
-
-                for filename in files:
-                    path = os.path.join(root, filename)
-                    os.chown(path, pw.pw_uid, pw.pw_gid)
+                for name in dirs:
+                    os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid)
+                for name in files:
+                    os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid)
 
         print("[OK] Paperclip and npm directory permissions verified.")
 
@@ -1272,7 +1046,10 @@ def ensure_paperclip_ready() -> None:
     if non_root:
         import pwd
 
-        username = non_root[0]
+        username, home_str = non_root
+        _ensure_user_owned_dir(base_home, username)
+        _ensure_user_owned_dir(base_home / ".paperclip", username)
+        _ensure_user_owned_dir(base_home / ".npm", username)
         pw = pwd.getpwnam(username)
 
         directories = [
@@ -1873,8 +1650,6 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
-
-        
 
 '''
 
