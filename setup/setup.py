@@ -1106,7 +1106,7 @@ def configure_paperclip_server(
     # so API provisioning can prebuild Company/Secret/CEO without manual sign-in.
     use_remote_auth = bool(DOMAIN or PUBLIC_IP) and not bootstrap_local
     target_mode = "authenticated" if use_remote_auth else "local_trusted"
-    target_exposure = "private" if use_remote_auth else "local"
+    target_exposure = "private"
 
     settings = {
         "deploymentMode": target_mode,
