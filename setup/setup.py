@@ -1107,15 +1107,18 @@ def configure_paperclip_server(
     use_remote_auth = bool(DOMAIN or PUBLIC_IP) and not bootstrap_local
     target_mode = "authenticated" if use_remote_auth else "local_trusted"
     target_exposure = "private"
+    target_bind = "lan" if use_remote_auth else "loopback"
+    target_host = PAPERCLIP_HOST if use_remote_auth else "127.0.0.1"
 
     settings = {
         "deploymentMode": target_mode,
         "exposure": target_exposure,
-        "bind": "lan",
-        "host": PAPERCLIP_HOST,
+        "bind": target_bind,
+        "host": target_host,
         "port": PAPERCLIP_PORT,
         "serveUi": True,
     }
+
 
     changed = False
     for key, value in settings.items():
