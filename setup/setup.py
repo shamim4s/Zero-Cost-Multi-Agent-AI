@@ -107,6 +107,7 @@ def install_dependency(name):
     else:
         if shutil.which("apt-get"):
             run_cmd(["sudo", "apt-get", "update"])
+            run_cmd(["sudo", "apt-get", "install", "-y", "libicu-dev", "libreadline-dev", "libssl-dev", "zlib1g-dev", "locales", "libpq5"])
             if name == "nodejs":
                 run_cmd(["sudo", "apt-get", "install", "-y", "curl"])
                 run_cmd([
@@ -745,7 +746,8 @@ if __name__ == "__main__":
 SCRIPT_4 = r'''#!/usr/bin/env python3
 """
 Cross-platform Paperclip AI + FreeLLMAPI setup helper (Windows, macOS, Linux).
-Prebuilds Company, Secret, and CEO Agent automatically with zero interactive sign-in.
+Uses System PostgreSQL on Linux to avoid embedded-postgres shared library issues,
+and automatically prebuilds Company, Secret, and CEO Agent with zero manual sign-in.
 """
 
 from __future__ import annotations
@@ -775,6 +777,13 @@ COMPANY_NAME = "Shamim Company"
 AGENT_NAME = "CEO"
 SECRET_NAME = "FREELLMAPI_UNIFIED_KEY"
 PAPERCLIP_PACKAGE = "paperclipai@latest"
+
+# System PostgreSQL credentials
+PG_DB_USER = "paperclip"
+PG_DB_PASS = "paperclip_local_db_2026"
+PG_DB_NAME = "paperclip"
+PG_DB_PORT = 5432
+SYSTEM_DATABASE_URL = f"postgresql://{PG_DB_USER}:{PG_DB_PASS}@127.0.0.1:{PG_DB_PORT}/{PG_DB_NAME}"
 
 UNIFIED_API_KEY = ""
 PUBLIC_IP = ""
@@ -812,6 +821,7 @@ def read_config() -> dict[str, str]:
         "PUBLIC_IP": "",
         "DOMAIN": "",
         "PAPERCLIP_BOARD_TOKEN": "",
+        "DATABASE_URL": "",
     }
 
     for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
@@ -831,12 +841,14 @@ def read_config() -> dict[str, str]:
 
 
 def load_runtime_config() -> None:
-    global UNIFIED_API_KEY, PUBLIC_IP, DOMAIN, PAPERCLIP_BOARD_TOKEN
+    global UNIFIED_API_KEY, PUBLIC_IP, DOMAIN, PAPERCLIP_BOARD_TOKEN, SYSTEM_DATABASE_URL
     config = read_config()
     UNIFIED_API_KEY = config["UNIFIED_API_KEY"]
     PUBLIC_IP = config["PUBLIC_IP"]
     DOMAIN = config["DOMAIN"]
     PAPERCLIP_BOARD_TOKEN = config["PAPERCLIP_BOARD_TOKEN"]
+    if config.get("DATABASE_URL"):
+        SYSTEM_DATABASE_URL = config["DATABASE_URL"]
 
 
 def find_command(*names: str) -> str:
@@ -848,6 +860,110 @@ def find_command(*names: str) -> str:
         f"Could not find any of these commands: {', '.join(names)}. "
         "Install Node.js LTS (v20+) and reopen the terminal."
     )
+
+
+def _ensure_system_postgresql() -> str | None:
+    """
+    On Linux (when running as root), install and start native PostgreSQL,
+    create the 'paperclip' user and database, and return the DATABASE_URL.
+    """
+    if os.name == "nt" or sys.platform == "darwin":
+        return os.environ.get("DATABASE_URL") or None
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        return os.environ.get("DATABASE_URL") or None
+
+    print("[INFO] Ensuring System PostgreSQL is installed and running...")
+
+    if not shutil.which("psql"):
+        if shutil.which("apt-get"):
+            env_apt = os.environ.copy()
+            env_apt["DEBIAN_FRONTEND"] = "noninteractive"
+            subprocess.run(["apt-get", "update", "-y"], env=env_apt, check=True)
+            subprocess.run(
+                ["apt-get", "install", "-y", "postgresql", "postgresql-contrib"],
+                env=env_apt,
+                check=True,
+            )
+        elif shutil.which("dnf"):
+            subprocess.run(["dnf", "install", "-y", "postgresql-server", "postgresql-contrib"], check=True)
+            subprocess.run(["postgresql-setup", "--initdb"], check=False)
+        elif shutil.which("yum"):
+            subprocess.run(["yum", "install", "-y", "postgresql-server", "postgresql-contrib"], check=True)
+            subprocess.run(["postgresql-setup", "initdb"], check=False)
+        elif shutil.which("apk"):
+            subprocess.run(["apk", "add", "--no-cache", "postgresql", "postgresql-contrib"], check=True)
+        else:
+            raise RuntimeError("Could not detect package manager to install PostgreSQL automatically.")
+
+    # Start PostgreSQL service
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "enable", "postgresql"], check=False)
+        subprocess.run(["systemctl", "start", "postgresql"], check=False)
+    if shutil.which("service"):
+        subprocess.run(["service", "postgresql", "start"], check=False)
+
+    # Wait up to 15s for PostgreSQL to accept connections
+    for _ in range(15):
+        res = subprocess.run(
+            ["runuser", "-u", "postgres", "--", "pg_isready", "-h", "127.0.0.1", "-p", str(PG_DB_PORT)],
+            capture_output=True,
+        )
+        if res.returncode == 0:
+            break
+        time.sleep(1)
+
+    # Create role 'paperclip' if missing
+    role_check = subprocess.run(
+        [
+            "runuser", "-u", "postgres", "--",
+            "psql", "-tAc", f"SELECT 1 FROM pg_roles WHERE rolname='{PG_DB_USER}'"
+        ],
+        text=True,
+        capture_output=True,
+    )
+    if "1" not in (role_check.stdout or ""):
+        subprocess.run(
+            [
+                "runuser", "-u", "postgres", "--",
+                "psql", "-c",
+                f"CREATE USER {PG_DB_USER} WITH PASSWORD '{PG_DB_PASS}' SUPERUSER;"
+            ],
+            check=True,
+        )
+        print(f"[OK] Created PostgreSQL role: {PG_DB_USER}")
+    else:
+        subprocess.run(
+            [
+                "runuser", "-u", "postgres", "--",
+                "psql", "-c",
+                f"ALTER USER {PG_DB_USER} WITH PASSWORD '{PG_DB_PASS}' SUPERUSER;"
+            ],
+            check=True,
+        )
+
+    # Create database 'paperclip' if missing
+    db_check = subprocess.run(
+        [
+            "runuser", "-u", "postgres", "--",
+            "psql", "-tAc", f"SELECT 1 FROM pg_database WHERE datname='{PG_DB_NAME}'"
+        ],
+        text=True,
+        capture_output=True,
+    )
+    if "1" not in (db_check.stdout or ""):
+        subprocess.run(
+            [
+                "runuser", "-u", "postgres", "--",
+                "psql", "-c",
+                f"CREATE DATABASE {PG_DB_NAME} OWNER {PG_DB_USER};"
+            ],
+            check=True,
+        )
+        print(f"[OK] Created PostgreSQL database: {PG_DB_NAME}")
+
+    print(f"[OK] System PostgreSQL ready on 127.0.0.1:{PG_DB_PORT}")
+    return SYSTEM_DATABASE_URL
 
 
 def _is_windows_admin() -> bool:
@@ -873,6 +989,7 @@ def _start_windows_restricted(
             "PAPERCLIP_DEPLOYMENT_MODE",
             "PAPERCLIP_DEPLOYMENT_EXPOSURE",
             "PAPERCLIP_PUBLIC_URL",
+            "DATABASE_URL",
             "HOST",
             "PORT",
         ):
@@ -895,7 +1012,6 @@ def _start_windows_restricted(
 
 
 def _ensure_non_root_user() -> tuple[str, str] | None:
-    """If running as root on Unix, ensure a non-root user exists and return (username, home_dir)."""
     if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
         return None
     import pwd
@@ -947,11 +1063,21 @@ def _wrap_unix_non_root(
     cmd: list[str],
     non_root: tuple[str, str] | None,
     home_dir: str,
+    db_url: str | None = None,
 ) -> list[str]:
     if not non_root:
         return cmd
 
     username, _ = non_root
+    env_vars = [
+        f"HOME={home_dir}",
+        f"USER={username}",
+        f"LOGNAME={username}",
+        f"NPM_CONFIG_CACHE={home_dir}/.npm",
+    ]
+    if db_url:
+        env_vars.append(f"DATABASE_URL={db_url}")
+
     if shutil.which("runuser"):
         return [
             "runuser",
@@ -959,10 +1085,7 @@ def _wrap_unix_non_root(
             username,
             "--",
             "env",
-            f"HOME={home_dir}",
-            f"USER={username}",
-            f"LOGNAME={username}",
-            f"NPM_CONFIG_CACHE={home_dir}/.npm",
+            *env_vars,
             *cmd,
         ]
     if shutil.which("sudo"):
@@ -971,11 +1094,8 @@ def _wrap_unix_non_root(
             "-u",
             username,
             "-H",
-            "sh",
-            "-c",
-            'cd "$1" && shift && exec "$@"',
-            "paperclip-setup",
-            home_dir,
+            "env",
+            *env_vars,
             *cmd,
         ]
     raise RuntimeError("Neither 'runuser' nor 'sudo' is available to drop root for Paperclip.")
@@ -1020,8 +1140,7 @@ def is_paperclip_running() -> bool:
         return False
 
 
-def _stop_existing_paperclip(non_root: tuple[str, str] | None) -> None:
-    """Stop any running paperclipai process so updated config.json takes effect cleanly."""
+def _stop_existing_paperclip() -> None:
     if os.name == "nt":
         return
     try:
@@ -1038,7 +1157,7 @@ def _stop_existing_paperclip(non_root: tuple[str, str] | None) -> None:
         pass
 
 
-def _clean_env(base_home: Path) -> dict[str, str]:
+def _clean_env(base_home: Path, db_url: str | None) -> dict[str, str]:
     env = os.environ.copy()
     env["HOME"] = str(base_home)
     env["NPM_CONFIG_CACHE"] = str(base_home / ".npm")
@@ -1046,18 +1165,23 @@ def _clean_env(base_home: Path) -> dict[str, str]:
     env["CI"] = "true"
     env["HOST"] = PAPERCLIP_HOST
     env["PORT"] = str(PAPERCLIP_PORT)
+    if db_url:
+        env["DATABASE_URL"] = db_url
     if env.get("PAPERCLIP_PUBLIC_URL"):
         env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = env["PAPERCLIP_PUBLIC_URL"]
     return env
 
 
-def _install_paperclip_cli(base_home: Path, non_root: tuple[str, str] | None, env: dict[str, str]) -> Path:
-    """Install paperclipai locally with --ignore-scripts and always hydrate embedded-postgres symlinks."""
+def _install_paperclip_cli(
+    base_home: Path,
+    non_root: tuple[str, str] | None,
+    env: dict[str, str],
+    db_url: str | None,
+) -> Path:
     cli_dir = base_home / ".paperclip-cli"
     ext = ".cmd" if os.name == "nt" else ""
     paperclip_bin = cli_dir / "node_modules" / ".bin" / f"paperclipai{ext}"
     npm_cmd = find_command("npm.cmd", "npm") if os.name == "nt" else find_command("npm")
-    node_cmd = find_command("node.exe", "node") if os.name == "nt" else find_command("node")
 
     if not paperclip_bin.is_file():
         print("[INFO] Installing Paperclip CLI locally (bypassing optional adapter postinstall scripts)...")
@@ -1065,6 +1189,7 @@ def _install_paperclip_cli(base_home: Path, non_root: tuple[str, str] | None, en
             [npm_cmd, "install", "--prefix", str(cli_dir), PAPERCLIP_PACKAGE, "--ignore-scripts"],
             non_root,
             str(base_home),
+            db_url,
         )
         res = subprocess.run(install_cmd, env=env, cwd=str(base_home), text=True, capture_output=True)
         if res.returncode != 0:
@@ -1072,13 +1197,6 @@ def _install_paperclip_cli(base_home: Path, non_root: tuple[str, str] | None, en
                 f"npm install failed (exit {res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
             )
         print("[OK] Paperclip CLI installed.")
-
-    # Always hydrate embedded-postgres symlinks (even on existing installs)
-    pg_modules = cli_dir / "node_modules" / "@embedded-postgres"
-    if pg_modules.is_dir():
-        for script in pg_modules.glob("*/scripts/hydrate-symlinks.js"):
-            pg_cmd = _wrap_unix_non_root([node_cmd, str(script)], non_root, str(base_home))
-            subprocess.run(pg_cmd, env=env, cwd=str(base_home), check=True)
 
     _ensure_unix_dirs_owned(non_root)
 
@@ -1088,10 +1206,10 @@ def _install_paperclip_cli(base_home: Path, non_root: tuple[str, str] | None, en
     return paperclip_bin
 
 
-
 def configure_paperclip_server(
     config_json: Path,
     non_root: tuple[str, str] | None,
+    db_url: str | None,
     bootstrap_local: bool = False,
 ) -> bool:
     if not config_json.is_file():
@@ -1100,8 +1218,6 @@ def configure_paperclip_server(
     cfg = json.loads(config_json.read_text(encoding="utf-8"))
     server = cfg.setdefault("server", {})
 
-    # During initial bootstrap without a board token, temporarily use local_trusted
-    # so API provisioning can prebuild Company/Secret/CEO without manual sign-in.
     use_remote_auth = bool(DOMAIN or PUBLIC_IP) and not bootstrap_local
     target_mode = "authenticated" if use_remote_auth else "local_trusted"
     target_exposure = "private"
@@ -1116,7 +1232,6 @@ def configure_paperclip_server(
         "port": PAPERCLIP_PORT,
         "serveUi": True,
     }
-
 
     changed = False
     for key, value in settings.items():
@@ -1144,9 +1259,17 @@ def configure_paperclip_server(
         auth["baseUrlMode"] = "auto"
         changed = True
 
+    # Configure external System PostgreSQL if available
+    if db_url:
+        db_cfg = cfg.setdefault("database", {})
+        if db_cfg.get("mode") != "postgres" or db_cfg.get("connectionString") != db_url:
+            db_cfg["mode"] = "postgres"
+            db_cfg["connectionString"] = db_url
+            changed = True
+
     if changed:
         config_json.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        print(f"[OK] Paperclip configuration updated (mode={target_mode}, hosts={', '.join(new_allowed)}).")
+        print(f"[OK] Paperclip configuration updated (mode={target_mode}, bind={target_bind}, hosts={', '.join(new_allowed)}).")
 
     _ensure_unix_dirs_owned(non_root)
     return changed
@@ -1157,6 +1280,7 @@ def start_paperclip_server(
     base_home: Path,
     non_root: tuple[str, str] | None,
     env: dict[str, str],
+    db_url: str | None,
 ) -> None:
     if is_paperclip_running():
         return
@@ -1169,7 +1293,7 @@ def start_paperclip_server(
         log_fp = None
         proc = None
     else:
-        wrapped_cmd = _wrap_unix_non_root(cmd, non_root, str(base_home))
+        wrapped_cmd = _wrap_unix_non_root(cmd, non_root, str(base_home), db_url)
         log_fp = open(SERVER_LOG, "a", encoding="utf-8", errors="replace")
         proc = subprocess.Popen(
             wrapped_cmd,
@@ -1203,18 +1327,16 @@ def start_paperclip_server(
     tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-3000:] if SERVER_LOG.is_file() else ""
     raise RuntimeError("Paperclip API did not become available within 120 seconds.\n" + tail)
 
-def _clean_incomplete_pg_dir(config_json: Path) -> None:
-    db_dir = config_json.parent / "db"
-    if db_dir.is_dir() and not (db_dir / "PG_VERSION").is_file():
-        shutil.rmtree(db_dir, ignore_errors=True)
 
-def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[str, str]]:
+def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[str, str], str | None]:
+    db_url = _ensure_system_postgresql()
+
     non_root = _ensure_non_root_user()
     base_home = Path(non_root[1]) if non_root else Path.home()
     instance_dir = base_home / ".paperclip" / "instances" / "default"
     config_json = instance_dir / "config.json"
 
-    env = _clean_env(base_home)
+    env = _clean_env(base_home, db_url)
     if non_root:
         env["USER"] = non_root[0]
         env["LOGNAME"] = non_root[0]
@@ -1223,7 +1345,7 @@ def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[s
     _ensure_unix_dirs_owned(non_root)
     print("[OK] Paperclip and npm directory permissions verified.")
 
-    paperclip_bin = _install_paperclip_cli(base_home, non_root, env)
+    paperclip_bin = _install_paperclip_cli(base_home, non_root, env, db_url)
 
     if not config_json.is_file():
         print("[INFO] Initializing Paperclip default instance (non-interactive onboard)...")
@@ -1240,7 +1362,7 @@ def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[s
                     break
                 time.sleep(1)
         else:
-            wrapped = _wrap_unix_non_root(onboard_cmd, non_root, str(base_home))
+            wrapped = _wrap_unix_non_root(onboard_cmd, non_root, str(base_home), db_url)
             proc = subprocess.Popen(
                 wrapped,
                 env=env,
@@ -1268,19 +1390,22 @@ def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[s
         if not config_json.is_file():
             raise RuntimeError("Onboarding timed out before creating config.json.")
 
-        _stop_existing_paperclip(non_root)
+        _stop_existing_paperclip()
         _ensure_unix_dirs_owned(non_root)
         print("[OK] Paperclip onboarding completed.")
 
-    # Bootstrap in local_trusted mode if no board token is supplied yet so API calls succeed automatically
-    bootstrap_needed = not bool(PAPERCLIP_BOARD_TOKEN)
-    changed = configure_paperclip_server(config_json, non_root, bootstrap_local=bootstrap_needed)
-    if is_paperclip_running() and changed:
-        _stop_existing_paperclip(non_root)
+    # Remove any leftover incomplete embedded db folder so Paperclip uses System PostgreSQL cleanly
+    incomplete_db = instance_dir / "db"
+    if db_url and incomplete_db.is_dir() and not (incomplete_db / "PG_VERSION").is_file():
+        shutil.rmtree(incomplete_db, ignore_errors=True)
 
-    _clean_incomplete_pg_dir(config_json)
-    start_paperclip_server(paperclip_bin, base_home, non_root, env)
-    return paperclip_bin, config_json, non_root, env
+    bootstrap_needed = not bool(PAPERCLIP_BOARD_TOKEN)
+    changed = configure_paperclip_server(config_json, non_root, db_url, bootstrap_local=bootstrap_needed)
+    if is_paperclip_running() and changed:
+        _stop_existing_paperclip()
+
+    start_paperclip_server(paperclip_bin, base_home, non_root, env, db_url)
+    return paperclip_bin, config_json, non_root, env, db_url
 
 
 def discover_model(api_key: str) -> str:
@@ -1322,7 +1447,6 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
 
 
 def provision_company_and_ceo(model: str) -> None:
-    # 1. Find or create company
     companies = normalize_list(api_request(f"{PAPERCLIP_URL}/api/companies"), "companies", "data")
     existing_company = next((c for c in companies if c.get("name") == COMPANY_NAME), None)
 
@@ -1341,7 +1465,6 @@ def provision_company_and_ceo(model: str) -> None:
         company_id = new_company["id"]
         print(f"[OK] Created company: {COMPANY_NAME} ({company_id})")
 
-    # 2. Find or create FreeLLMAPI secret
     secrets_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/secrets"
     secrets = normalize_list(api_request(secrets_url), "secrets", "data")
     existing_secret = next((s for s in secrets if s.get("name") == SECRET_NAME), None)
@@ -1362,7 +1485,6 @@ def provision_company_and_ceo(model: str) -> None:
         secret_id = new_secret["id"]
         print("[OK] FreeLLMAPI secret stored in Paperclip.")
 
-    # 3. Find or create CEO agent
     agents_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/agents"
     agents = normalize_list(api_request(agents_url), "agents", "data")
     existing_agent = next(
@@ -1406,7 +1528,7 @@ def main() -> None:
     load_runtime_config()
     print("[OK] FreeLLMAPI key loaded.")
 
-    paperclip_bin, config_json, non_root, env = ensure_paperclip_ready()
+    paperclip_bin, config_json, non_root, env, db_url = ensure_paperclip_ready()
     base_home = Path(non_root[1]) if non_root else Path.home()
 
     model = discover_model(UNIFIED_API_KEY)
@@ -1417,20 +1539,21 @@ def main() -> None:
 
     # Switch to authenticated remote LAN mode if DOMAIN or PUBLIC_IP is configured
     if DOMAIN or PUBLIC_IP:
-        changed = configure_paperclip_server(config_json, non_root, bootstrap_local=False)
+        changed = configure_paperclip_server(config_json, non_root, db_url, bootstrap_local=False)
         if changed:
             print("[INFO] Restarting Paperclip in authenticated remote mode...")
-            _stop_existing_paperclip(non_root)
-            start_paperclip_server(paperclip_bin, base_home, non_root, env)
+            _stop_existing_paperclip()
+            start_paperclip_server(paperclip_bin, base_home, non_root, env, db_url)
 
     print("\n====================================")
     print("PAPERCLIP SETUP FINISHED")
     print("====================================")
-    print(f"Company : {COMPANY_NAME}")
-    print(f"Gateway : {GATEWAY_URL}")
-    print(f"Model   : {model}")
-    print("Adapter : claude_local")
-    print("Secret  : Encrypted in Paperclip")
+    print(f"Company  : {COMPANY_NAME}")
+    print(f"Database : {'System PostgreSQL (127.0.0.1:5432)' if db_url else 'Embedded PostgreSQL'}")
+    print(f"Gateway  : {GATEWAY_URL}")
+    print(f"Model    : {model}")
+    print("Adapter  : claude_local")
+    print("Secret   : Encrypted in Paperclip")
     print(f"\nOpen Paperclip: {get_paperclip_access_url()}")
 
 
