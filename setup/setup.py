@@ -1207,7 +1207,8 @@ def configure_paperclip_server(
     if non_root:
         import pwd
 
-        username = non_root[0]
+        username, home_str = non_root
+        base_home = Path(home_str)  # <-- Add this line to prevent NameError
         pw = pwd.getpwnam(username)
 
         directories = [
@@ -1352,12 +1353,22 @@ def ensure_paperclip_ready() -> None:
             print("[DEBUG] Onboarding NPM cache:", env.get("NPM_CONFIG_CACHE"))
             print("[DEBUG] Onboarding CWD:", base_home)
 
-            subprocess.run(
+            res = subprocess.run(
                 wrapped,
                 env=env,
                 cwd=str(base_home),
-                check=True,
+                text=True,
+                capture_output=True,
             )
+            if res.stdout:
+                print(res.stdout)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"Paperclip onboarding failed (exit {res.returncode}):\n"
+                    f"STDOUT:\n{res.stdout}\n"
+                    f"STDERR:\n{res.stderr}"
+                )
+
 
     
     # ------------------------------------------
@@ -1863,8 +1874,8 @@ if __name__ == "__main__":
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
 
-
         
+
 '''
 
 
