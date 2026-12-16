@@ -244,18 +244,18 @@ def _wrap_unix_non_root(
     username, _ = non_root
 
     if shutil.which("runuser"):
-    return [
-        "runuser",
-        "-u",
-        username,
-        "--",
-        "env",
-        f"HOME={home_dir}",
-        f"USER={username}",
-        f"LOGNAME={username}",
-        f"NPM_CONFIG_CACHE={home_dir}/.npm",
-        *cmd,
-    ]
+        return [
+            "runuser",
+            "-u",
+            username,
+            "--",
+            "env",
+            f"HOME={home_dir}",
+            f"USER={username}",
+            f"LOGNAME={username}",
+            f"NPM_CONFIG_CACHE={home_dir}/.npm",
+            *cmd,
+        ]
 
     if shutil.which("sudo"):
         return [
@@ -380,18 +380,18 @@ def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
 def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
     if os.name != "nt" and os.geteuid() == 0:
-    env["HOME"] = "/home/paperclip"
-    env["NPM_CONFIG_CACHE"] = "/home/paperclip/.npm"
+        env["HOME"] = "/home/paperclip"
+        env["NPM_CONFIG_CACHE"] = "/home/paperclip/.npm"
 
-    env["npm_config_yes"] = "true"
-    env["CI"] = "true"
+        env["npm_config_yes"] = "true"
+        env["CI"] = "true"
 
-    env["PAPERCLIP_BIND"] = "lan"
-    env["HOST"] = PAPERCLIP_HOST
-    env["PORT"] = str(PAPERCLIP_PORT)
+        env["PAPERCLIP_BIND"] = "lan"
+        env["HOST"] = PAPERCLIP_HOST
+        env["PORT"] = str(PAPERCLIP_PORT)
 
-    env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
-    env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
+        env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
+        env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
 
     if env.get("PAPERCLIP_PUBLIC_URL"):
         env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = env["PAPERCLIP_PUBLIC_URL"]

@@ -729,14 +729,7 @@ if __name__ == "__main__":
 # ==============================================================================
 SCRIPT_4 = r'''#!/usr/bin/env python3
 """
-Cross-platform Paperclip AI setup helper for Windows, macOS, and Linux.
-
-- Reads UNIFIED_API_KEY from config.txt beside this script.
-- Drops root privileges on Linux/macOS when invoked via sudo (using SUDO_USER).
-- On elevated Windows, launches Paperclip onboarding in a separate non-elevated
-  cmd.exe via explorer.exe so embedded PostgreSQL does not run as Administrator.
-- Seeds ~/.paperclip/instances/default/.env with gateway URL & UNIFIED_API_KEY.
-- Probes local Paperclip API (/api/health and /api/companies) after startup.
+Cross-platform Paperclip AI + FreeLLMAPI setup helper (Windows, macOS, Linux).
 """
 
 from __future__ import annotations
@@ -749,39 +742,114 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import shlex
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 CONFIG_FILE = HERE / "config.txt"
+SERVER_LOG = HERE / "paperclip-server.log"
 
-DEFAULT_GATEWAY = "http://127.0.0.1:3001/v1"
-DEFAULT_PORT = "3100"
+PAPERCLIP_HOST = "0.0.0.0"
+PAPERCLIP_PORT = 3100  # Change to any specific port you want
+PAPERCLIP_URL = f"http://127.0.0.1:{PAPERCLIP_PORT}"
+GATEWAY_URL = "http://127.0.0.1:3001/v1"
+COMPANY_NAME = "Shamim Company"
+AGENT_NAME = "CEO"
+SECRET_NAME = "FREELLMAPI_UNIFIED_KEY"
+PAPERCLIP_PACKAGE = "paperclipai@latest"
 
-PAPERCLIP_PACKAGE = "paperclipai"
-PAPERCLIP_ARGS = ["-y", PAPERCLIP_PACKAGE, "onboard", "--yes"]
 
 
-def read_unified_api_key() -> str:
-    """Read only UNIFIED_API_KEY from an existing config.txt."""
+from urllib.parse import urlsplit
+
+
+def normalize_host(value: str) -> str:
+    value = (value or "").strip()
+
+    if not value:
+        return ""
+
+    parsed = urlsplit(
+        value if "://" in value else f"//{value}"
+    )
+
+    return (parsed.hostname or "").lower().rstrip(".")
+
+
+def get_paperclip_access_url() -> str:
+    if DOMAIN:
+        host = normalize_host(DOMAIN)
+    elif PUBLIC_IP:
+        host = normalize_host(PUBLIC_IP)
+    else:
+        host = "localhost"
+
+    return f"http://{host}:{PAPERCLIP_PORT}"
+
+
+def read_config() -> dict[str, str]:
     if not CONFIG_FILE.is_file():
         raise FileNotFoundError(
             f"Could not find {CONFIG_FILE}.\n"
             "Place your existing config.txt in the same folder as this script."
         )
 
-    for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
+    config = {
+        "UNIFIED_API_KEY": "",
+        "PUBLIC_IP": "",
+        "DOMAIN": "",
+        "PAPERCLIP_BOARD_TOKEN": "",
+    }
+
+    for raw_line in CONFIG_FILE.read_text(
+        encoding="utf-8-sig"
+    ).splitlines():
+
         line = raw_line.strip()
+
         if not line or line.startswith(("#", ";")) or "=" not in line:
             continue
 
         key, value = line.split("=", 1)
-        if key.strip() == "UNIFIED_API_KEY":
-            value = value.strip().strip('"').strip("'")
-            if value and value != "*****":
-                return value
-            raise ValueError("UNIFIED_API_KEY is empty or is only a masked placeholder.")
 
-    raise ValueError("UNIFIED_API_KEY was not found in config.txt.")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+
+        if key in config:
+            config[key] = value
+
+    if (
+        not config["UNIFIED_API_KEY"]
+        or config["UNIFIED_API_KEY"] == "*****"
+    ):
+        raise ValueError(
+            "UNIFIED_API_KEY is empty or is only a masked placeholder."
+        )
+
+    return config
+
+
+# Runtime configuration values.
+UNIFIED_API_KEY = ""
+PUBLIC_IP = ""
+DOMAIN = ""
+PAPERCLIP_BOARD_TOKEN = ""
+
+
+def load_runtime_config() -> None:
+    global UNIFIED_API_KEY
+    global PUBLIC_IP
+    global DOMAIN
+    global PAPERCLIP_BOARD_TOKEN
+
+    config = read_config()
+
+    UNIFIED_API_KEY = config["UNIFIED_API_KEY"]
+    PUBLIC_IP = config["PUBLIC_IP"]
+    DOMAIN = config["DOMAIN"]
+    PAPERCLIP_BOARD_TOKEN = config["PAPERCLIP_BOARD_TOKEN"]
+
 
 
 def find_command(*names: str) -> str:
@@ -791,7 +859,7 @@ def find_command(*names: str) -> str:
             return found
     raise RuntimeError(
         f"Could not find any of these commands: {', '.join(names)}. "
-        "Install Node.js LTS from https://nodejs.org/ and reopen the terminal."
+        "Install Node.js LTS from https://nodejs.org and reopen the terminal."
     )
 
 
@@ -806,264 +874,997 @@ def _is_windows_admin() -> bool:
         return False
 
 
-def _drop_privileges_if_sudo() -> None:
-    """On Linux/macOS, if running under sudo with SUDO_USER, drop to that user."""
-    if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
-        return
+def _start_windows_restricted(
+    cmd: list[str],
+    env: dict[str, str],
+    cwd: Path,
+) -> subprocess.Popen | None:
+    """Launch a command in a restricted Windows terminal."""
 
+    cmd_str = subprocess.list2cmdline(cmd)
+
+    if _is_windows_admin():
+
+        env_commands = []
+
+        for key in (
+            "PAPERCLIP_BIND",
+            "PAPERCLIP_DEPLOYMENT_MODE",
+            "PAPERCLIP_DEPLOYMENT_EXPOSURE",
+            "PAPERCLIP_PUBLIC_URL",
+            "HOST",
+            "PORT",
+        ):
+            value = env.get(key)
+
+            if value is not None:
+                env_commands.append(f'set "{key}={value}"')
+
+        env_commands.append(f'cd /d "{cwd}"')
+
+        env_commands.append(cmd_str)
+
+        child_command = " && ".join(env_commands)
+
+        runas_command = 'cmd.exe /d /k "' + child_command + '"'
+
+        print("[INFO] Opening restricted non-admin CMD...")
+
+        subprocess.Popen(
+            [
+                "runas",
+                "/trustlevel:0x20000",
+                runas_command,
+            ]
+        )
+
+        return None
+
+    return subprocess.Popen(
+        ["cmd.exe", "/d", "/k", "call", cmd_str],
+        cwd=str(cwd),
+        env=env,
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+    )
+
+
+def _ensure_non_root_user() -> tuple[str, str] | None:
+    """If running as root on Unix, ensure a non-root user exists and return (username, home_dir)."""
+    if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return None
     try:
         import pwd
     except ImportError:
-        return
+        return None
 
-    sudo_user = os.environ.get("SUDO_USER")
-    if sudo_user and sudo_user != "root":
-        pw = pwd.getpwnam(sudo_user)
-        os.environ["HOME"] = pw.pw_dir
-        os.environ["USER"] = pw.pw_name
-        os.environ["LOGNAME"] = pw.pw_name
-        if hasattr(os, "initgroups"):
-            os.initgroups(pw.pw_name, pw.pw_gid)
-        os.setgid(pw.pw_gid)
-        os.setuid(pw.pw_uid)
-        print(f"Dropped root privileges to non-root user '{sudo_user}'.")
-    else:
-        print(
-            "Warning: Running as root without SUDO_USER. Embedded PostgreSQL may "
-            "refuse to start as root; run as a normal user if onboarding fails."
+    target_user = os.environ.get("SUDO_USER")
+    if not target_user or target_user == "root":
+        target_user = "paperclip"
+        try:
+            pwd.getpwnam(target_user)
+        except KeyError:
+            if shutil.which("useradd"):
+                subprocess.run(
+                    ["useradd", "-m", "-s", "/bin/bash", target_user],
+                    check=True,
+                )
+            elif shutil.which("adduser"):
+                subprocess.run(
+                    ["adduser", "--disabled-password", "--gecos", "", target_user],
+                    check=True,
+                )
+            else:
+                raise RuntimeError(
+                    "Running as root without SUDO_USER, and could not create a non-root user."
+                )
+
+    pw = pwd.getpwnam(target_user)
+    return pw.pw_name, pw.pw_dir
+
+
+def _wrap_unix_non_root(
+    cmd: list[str], non_root: tuple[str, str] | None, home_dir: str
+) -> list[str]:
+    """Wrap command with runuser/sudo and set the correct working environment."""
+
+    if not non_root:
+        return cmd
+
+    username, _ = non_root
+
+    if shutil.which("runuser"):
+        return [
+            "runuser",
+            "-u",
+            username,
+            "--",
+            "env",
+            f"HOME={home_dir}",
+            f"USER={username}",
+            f"LOGNAME={username}",
+            f"NPM_CONFIG_CACHE={home_dir}/.npm",
+            *cmd,
+        ]
+
+    if shutil.which("sudo"):
+        return [
+            "sudo",
+            "-u", username,
+            "-H",
+            "sh",
+            "-c",
+            'cd "$1" && shift && exec "$@"',
+            "paperclip-setup",
+            home_dir,
+            *cmd,
+        ]
+
+    raise RuntimeError(
+        "Neither 'runuser' nor 'sudo' is available to drop root for Paperclip."
+    )
+
+
+
+def api_request(
+    url: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+) -> Any:
+
+    req_headers = {
+        "Accept": "application/json"
+    }
+
+    if headers:
+        req_headers.update(headers)
+
+    # Only authenticate Paperclip API requests.
+    if url.startswith(PAPERCLIP_URL + "/"):
+
+        if not PAPERCLIP_BOARD_TOKEN:
+            raise RuntimeError(
+                "PAPERCLIP_BOARD_TOKEN is missing from config.txt. "
+                "Complete the initial Paperclip board authentication first."
+            )
+
+        req_headers["Authorization"] = (
+            f"Bearer {PAPERCLIP_BOARD_TOKEN}"
         )
 
+    data = None
 
-def build_gateway_env(api_key: str, gateway: str, port: str) -> dict[str, str]:
-    anthropic_base = gateway[:-3] if gateway.endswith("/v1") else gateway
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers=req_headers,
+        method=method,
+    )
+
+    try:
+        with urllib.request.urlopen(
+            req,
+            timeout=timeout,
+        ) as resp:
+
+            body = resp.read().decode("utf-8")
+
+            return json.loads(body) if body else {}
+
+    except urllib.error.HTTPError as exc:
+
+        err_body = exc.read().decode(
+            "utf-8",
+            errors="replace",
+        )
+
+        raise RuntimeError(
+            f"HTTP {exc.code} on {method} {url}: {err_body}"
+        ) from exc
+
+
+def is_paperclip_running() -> bool:
+
+    url = f"{PAPERCLIP_URL}/api/health"
+
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(
+            req,
+            timeout=5,
+        ) as resp:
+
+            return 200 <= resp.status < 300
+
+    except Exception:
+        return False
+
+
+def _repair_corrupt_embedded_db(instance_dir: Path) -> None:
+    """Check embedded PostgreSQL without deleting existing data."""
+
+    db_dir = instance_dir / "db"
+
+    if not db_dir.is_dir():
+        return
+
+    control_file = db_dir / "global" / "pg_control"
+
+    if not control_file.is_file():
+        print("[WARN] PostgreSQL database appears incomplete.")
+        print(f"[WARN] Database preserved at: {db_dir}")
+        print("[WARN] Back up and investigate before attempting repair.")
+
+
+def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
-    env["UNIFIED_API_KEY"] = api_key
-    env["OPENAI_API_KEY"] = api_key
-    env["OPENAI_BASE_URL"] = gateway
-    env["OPENAI_API_BASE"] = gateway
-    env["ANTHROPIC_API_KEY"] = api_key
-    env["ANTHROPIC_BASE_URL"] = anthropic_base
-    env["PAPERCLIP_PORT"] = port
+    if os.name != "nt" and os.geteuid() == 0:
+        env["HOME"] = "/home/paperclip"
+        env["NPM_CONFIG_CACHE"] = "/home/paperclip/.npm"
+
+        env["npm_config_yes"] = "true"
+        env["CI"] = "true"
+
+        env["PAPERCLIP_BIND"] = "lan"
+        env["HOST"] = PAPERCLIP_HOST
+        env["PORT"] = str(PAPERCLIP_PORT)
+
+        env["PAPERCLIP_DEPLOYMENT_MODE"] = "authenticated"
+        env["PAPERCLIP_DEPLOYMENT_EXPOSURE"] = "private"
+
+    if env.get("PAPERCLIP_PUBLIC_URL"):
+        env["PAPERCLIP_AUTH_PUBLIC_BASE_URL"] = env["PAPERCLIP_PUBLIC_URL"]
+
     return env
 
 
-def write_instance_env(api_key: str, gateway: str, port: str) -> Path:
-    """Seed ~/.paperclip/instances/default/.env with gateway and unified key."""
-    instance_dir = Path.home() / ".paperclip" / "instances" / "default"
-    instance_dir.mkdir(parents=True, exist_ok=True)
-    env_path = instance_dir / ".env"
 
-    managed_keys = {
-        "UNIFIED_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "OPENAI_API_BASE",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_BASE_URL",
-        "PAPERCLIP_PORT",
+def configure_paperclip_server(
+    config_json: Path,
+    non_root: tuple[str, str] | None,
+) -> bool:
+
+    if not config_json.is_file():
+        raise FileNotFoundError(
+            f"Paperclip configuration not found: {config_json}"
+        )
+
+    cfg = json.loads(config_json.read_text(encoding="utf-8"))
+
+    server = cfg.setdefault("server", {})
+
+    settings = {
+        "deploymentMode": "authenticated",
+        "exposure": "private",
+        "bind": "lan",
+        "host": PAPERCLIP_HOST,
+        "port": PAPERCLIP_PORT,
+        "serveUi": True,
     }
 
-    existing_lines: list[str] = []
-    if env_path.is_file():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if "=" in stripped and not stripped.startswith("#"):
-                k = stripped.split("=", 1)[0].strip()
-                if k in managed_keys:
-                    continue
-            existing_lines.append(line)
+    changed = False
 
-    anthropic_base = gateway[:-3] if gateway.endswith("/v1") else gateway
-    new_entries = [
-        f"UNIFIED_API_KEY={api_key}",
-        f"OPENAI_API_KEY={api_key}",
-        f"OPENAI_BASE_URL={gateway}",
-        f"OPENAI_API_BASE={gateway}",
-        f"ANTHROPIC_API_KEY={api_key}",
-        f"ANTHROPIC_BASE_URL={anthropic_base}",
-        f"PAPERCLIP_PORT={port}",
+    for key, value in settings.items():
+        if server.get(key) != value:
+            server[key] = value
+            changed = True
+
+    # Add allowed hostnames without removing existing ones.
+    existing = server.get("allowedHostnames", [])
+
+    if not isinstance(existing, list):
+        existing = []
+
+    allowed = {
+        normalize_host(host)
+        for host in existing
+        if normalize_host(host)
+    }
+
+    required_hosts = [
+        DOMAIN,
+        PUBLIC_IP,
+        "localhost",
+        "127.0.0.1",
     ]
 
-    merged = [ln for ln in existing_lines if ln.strip() != ""] + new_entries
-    env_path.write_text("\n".join(merged) + "\n", encoding="utf-8")
-    return env_path
+    for value in required_hosts:
+        host = normalize_host(value)
+
+        if host:
+            allowed.add(host)
+
+    new_allowed = sorted(allowed)
+
+    if server.get("allowedHostnames") != new_allowed:
+        server["allowedHostnames"] = new_allowed
+        changed = True
+
+    # Preserve automatic base URL mode.
+    auth = cfg.setdefault("auth", {})
+
+    if auth.get("baseUrlMode") != "auto":
+        auth["baseUrlMode"] = "auto"
+        changed = True
+
+    if changed:
+        config_json.write_text(
+            json.dumps(cfg, indent=2),
+            encoding="utf-8",
+        )
+
+            # 1. Ensure Paperclip and npm directories exist
+    if non_root:
+        import pwd
+
+        username = non_root[0]
+        pw = pwd.getpwnam(username)
+
+        directories = [
+            base_home / ".paperclip",
+            base_home / ".npm",
+        ]
+
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
+
+            for root, dirs, files in os.walk(directory):
+                os.chown(root, pw.pw_uid, pw.pw_gid)
+
+                for dirname in dirs:
+                    path = os.path.join(root, dirname)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+                for filename in files:
+                    path = os.path.join(root, filename)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+        print("[OK] Paperclip and npm directory permissions verified.")
+
+        print("[OK] Paperclip configuration updated.")
+        print(f"[OK] Allowed hostnames: {', '.join(new_allowed)}")
+
+    return changed
 
 
-def _run_windows_non_admin_cmd(npx: str, args: list[str], env: dict[str, str]) -> int:
-    """
-    Launch a separate non-elevated cmd.exe via explorer.exe to run Paperclip
-    onboarding without Administrator privileges, writing an exit code marker
-    so the admin parent script knows when it finishes.
-    """
-    state_dir = HERE / ".paperclip_runner_state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    runner_bat = state_dir / "run_non_admin_onboard.bat"
-    exit_file = state_dir / "onboard_exit.txt"
-    log_file = state_dir / "onboard_log.txt"
 
-    for p in (exit_file, log_file):
-        if p.exists():
-            p.unlink()
+def ensure_paperclip_ready() -> None:
 
-    npx_cmd_str = subprocess.list2cmdline([npx, *args])
-    bat_lines = [
-        "@echo off",
-        f'cd /d "{HERE}"',
-        f'set "UNIFIED_API_KEY={env["UNIFIED_API_KEY"]}"',
-        f'set "OPENAI_API_KEY={env["OPENAI_API_KEY"]}"',
-        f'set "OPENAI_BASE_URL={env["OPENAI_BASE_URL"]}"',
-        f'set "OPENAI_API_BASE={env["OPENAI_API_BASE"]}"',
-        f'set "ANTHROPIC_API_KEY={env["ANTHROPIC_API_KEY"]}"',
-        f'set "ANTHROPIC_BASE_URL={env["ANTHROPIC_BASE_URL"]}"',
-        f'set "PAPERCLIP_PORT={env["PAPERCLIP_PORT"]}"',
-        f'{npx_cmd_str} > "{log_file}" 2>&1',
-        "set \"RC=%ERRORLEVEL%\"",
-        f'echo %RC%> "{exit_file}"',
-        "exit /b %RC%",
-    ]
-    runner_bat.write_text("\r\n".join(bat_lines) + "\r\n", encoding="utf-8")
-    subprocess.Popen(["explorer.exe", str(runner_bat)])
+    non_root = _ensure_non_root_user()
 
-    print(
-        "Opened a separate non-elevated command window for Paperclip onboarding.\n"
-        f"Streaming log from: {log_file}"
+    base_home = Path(non_root[1]) if non_root else Path.home()
+
+    instance_dir = base_home / ".paperclip" / "instances" / "default"
+
+    config_json = instance_dir / "config.json"
+
+    npx_cmd = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
+
+    env = _clean_env()
+
+    # Force Paperclip and npm to use the dedicated user's home.
+    if non_root:
+        env["HOME"] = str(base_home)
+        env["USER"] = non_root[0]
+        env["LOGNAME"] = non_root[0]
+        env["NPM_CONFIG_CACHE"] = str(base_home / ".npm")
+
+    print(f"[INFO] Paperclip home: {base_home}")
+    print(f"[INFO] Paperclip HOME environment: {env.get('HOME')}")
+    print(f"[INFO] Paperclip working directory: {base_home}")
+
+    # ------------------------------------------
+    # 1. Ensure instance directory exists
+    # ------------------------------------------
+
+        # 1. Ensure Paperclip and npm directories exist
+    if non_root:
+        import pwd
+
+        username = non_root[0]
+        pw = pwd.getpwnam(username)
+
+        directories = [
+            base_home / ".paperclip",
+            base_home / ".npm",
+        ]
+
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
+
+            for root, dirs, files in os.walk(directory):
+                os.chown(root, pw.pw_uid, pw.pw_gid)
+
+                for dirname in dirs:
+                    path = os.path.join(root, dirname)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+                for filename in files:
+                    path = os.path.join(root, filename)
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+        print("[OK] Paperclip and npm directory permissions verified.")
+
+    # ------------------------------------------
+    # 2. Run onboarding if necessary
+    # ------------------------------------------
+
+    if not config_json.is_file():
+
+        print("[INFO] Paperclip onboarding required.")
+
+        onboard_cmd = [
+            npx_cmd,
+            "--yes",
+            PAPERCLIP_PACKAGE,
+            "onboard",
+            "--yes",
+        ]
+
+        if os.name == "nt":
+
+            if _is_windows_admin():
+                _start_windows_restricted(
+                    onboard_cmd,
+                    env,
+                    base_home,
+                )
+
+                print("[INFO] Waiting for restricted-user onboarding...")
+
+                for sec in range(120):
+                    if config_json.is_file():
+                        break
+                    time.sleep(1)
+
+                if not config_json.is_file():
+                    raise RuntimeError(
+                        "Windows onboarding did not create config.json. "
+                        "Check the restricted CMD window."
+                    )
+
+            else:
+                subprocess.run(
+                    onboard_cmd,
+                    env=env,
+                    cwd=str(base_home),
+                    check=True,
+                )
+
+        else:
+            wrapped = _wrap_unix_non_root(
+                onboard_cmd,
+                non_root,
+                str(base_home),
+            )
+            print("[DEBUG] Onboarding command:", wrapped)
+            print("[DEBUG] Onboarding HOME:", env.get("HOME"))
+            print("[DEBUG] Onboarding NPM cache:", env.get("NPM_CONFIG_CACHE"))
+            print("[DEBUG] Onboarding CWD:", base_home)
+
+            subprocess.run(
+                wrapped,
+                env=env,
+                cwd=str(base_home),
+                check=True,
+            )
+
+    
+    # ------------------------------------------
+    # 3. Configure Paperclip BEFORE startup
+    # ------------------------------------------
+
+    config_changed = configure_paperclip_server(
+        config_json,
+        non_root,
     )
 
-    last_pos = 0
-    while not exit_file.exists():
-        if log_file.exists():
-            with log_file.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(last_pos)
-                chunk = fh.read()
-                if chunk:
-                    print(chunk, end="", flush=True)
-                    last_pos = fh.tell()
-        time.sleep(1.0)
+    paperclip_running = is_paperclip_running()
 
-    if log_file.exists():
-        with log_file.open("r", encoding="utf-8", errors="replace") as fh:
-            fh.seek(last_pos)
-            rem = fh.read()
-            if rem:
-                print(rem, end="", flush=True)
-
-    try:
-        return int(exit_file.read_text(encoding="utf-8").strip())
-    except ValueError:
-        return 1
-
-
-def run_npx_onboarding(env: dict[str, str]) -> None:
-    npx = find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
-
-    if os.name == "nt":
-        if _is_windows_admin():
-            return_code = _run_windows_non_admin_cmd(npx, PAPERCLIP_ARGS, env)
-        else:
-            command = subprocess.list2cmdline([npx, *PAPERCLIP_ARGS])
-            return_code = subprocess.run(command, env=env, shell=True, cwd=HERE).returncode
-    else:
-        return_code = subprocess.run(
-            [npx, *PAPERCLIP_ARGS], env=env, cwd=HERE
-        ).returncode
-
-    if return_code != 0:
-        raise RuntimeError(
-            f"Paperclip onboarding exited with code {return_code}. "
-            "Check the logs above and confirm Node.js/npm/npx are installed."
-        )
-
-
-def _http_get_json(url: str, timeout: float = 2.0) -> tuple[int | None, object | None]:
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            try:
-                return resp.status, json.loads(raw)
-            except json.JSONDecodeError:
-                return resp.status, raw
-    except urllib.error.HTTPError as err:
-        return err.code, None
-    except Exception:
-        return None, None
-
-
-def inspect_running_paperclip(port: str, gateway: str) -> None:
-    base_url = f"http://127.0.0.1:{port}"
-    status, health = _http_get_json(f"{base_url}/api/health", timeout=2.0)
-    if status is None:
+    if paperclip_running and config_changed:
         print(
-            f"\nPaperclip server is not currently listening on {base_url}.\n"
-            "Start it (e.g. `npx paperclipai run`) and open the UI if prompted to\n"
-            f"complete model connection with gateway {gateway} and your UNIFIED_API_KEY."
+            "[INFO] Paperclip configuration changed. "
+            "The existing server must be restarted."
         )
+
+        raise RuntimeError(
+            "Paperclip configuration changed while the server "
+            "was running. Stop the existing Paperclip process "
+            "and rerun this setup."
+        )
+
+    if paperclip_running:
+        print("[INFO] Paperclip is already running.")
         return
 
-    print(f"\nPaperclip API reachable at {base_url} (/api/health -> HTTP {status})")
-    if isinstance(health, dict):
-        print("Health response:", health)
 
-    comp_status, companies = _http_get_json(f"{base_url}/api/companies", timeout=2.0)
-    if comp_status == 200 and isinstance(companies, list):
-        print(f"Existing companies count: {len(companies)}")
-        if len(companies) == 0:
-            print(
-                "No company exists yet in Paperclip. Complete the browser wizard at "
-                f"{base_url} using 'Use API key instead' with gateway {gateway} "
-                "and your UNIFIED_API_KEY."
-            )
-    elif comp_status is not None:
-        print(f"/api/companies returned HTTP {comp_status} (auth/onboarding may still be active).")
+    # ------------------------------------------
+    # 5. Start Paperclip
+    # ------------------------------------------
 
+    print("[INFO] Starting Paperclip server...")
 
-def main() -> int:
-    print("=== Official Paperclip AI setup ===")
-    api_key = read_unified_api_key()
-    env_file = write_instance_env(api_key, DEFAULT_GATEWAY, DEFAULT_PORT)
+    cmd = [
+        npx_cmd,
+        "--yes",
+        PAPERCLIP_PACKAGE,
+        "run",
+    ]
 
-    print("Loaded UNIFIED_API_KEY from config.txt (hidden).")
-    print(f"Seeded instance env: {env_file}")
-    print(f"AI gateway: {DEFAULT_GATEWAY}")
-    print(f"Paperclip port: {DEFAULT_PORT}")
+    proc = None
+    log_fp = None
 
-    node = find_command("node", "node.exe")
-    npm = find_command("npm.cmd", "npm") if os.name == "nt" else find_command("npm")
-    find_command("npx.cmd", "npx") if os.name == "nt" else find_command("npx")
-
-    print("Node:", subprocess.check_output([node, "--version"], text=True).strip())
     if os.name == "nt":
-        npm_version = subprocess.check_output(
-            f'"{npm}" --version', text=True, shell=True, cwd=HERE
-        ).strip()
+
+        proc = _start_windows_restricted(
+            cmd,
+            env,
+            base_home,
+        )
+
     else:
-        npm_version = subprocess.check_output([npm, "--version"], text=True, cwd=HERE).strip()
-    print("npm:", npm_version)
 
-    _drop_privileges_if_sudo()
-    env = build_gateway_env(api_key, DEFAULT_GATEWAY, DEFAULT_PORT)
+        wrapped_cmd = _wrap_unix_non_root(
+            cmd,
+            non_root,
+            str(base_home),
+        )
 
-    print("\nRunning non-interactive Paperclip onboarding (--yes)...")
-    run_npx_onboarding(env)
-    write_instance_env(api_key, DEFAULT_GATEWAY, DEFAULT_PORT)
+        log_fp = open(
+            SERVER_LOG,
+            "a",
+            encoding="utf-8",
+            errors="replace",
+        )
 
-    inspect_running_paperclip(DEFAULT_PORT, DEFAULT_GATEWAY)
-    print("\nSetup script finished.")
-    return 0
+        proc = subprocess.Popen(
+        wrapped_cmd,
+        env=env,
+        cwd="/home/paperclip" if non_root else str(base_home),
+        stdout=log_fp,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        )
+
+    # ------------------------------------------
+    # 6. Wait for Paperclip API
+    # ------------------------------------------
+
+    for sec in range(1, 121):
+
+        time.sleep(1)
+
+        if proc is not None and proc.poll() is not None:
+
+            if log_fp:
+                log_fp.flush()
+
+            tail = (
+                SERVER_LOG.read_text(
+                    encoding="utf-8",
+                    errors="replace",
+                )[-3000:]
+                if SERVER_LOG.is_file()
+                else "No server log available."
+            )
+
+            if log_fp:
+                log_fp.close()
+
+            raise RuntimeError(
+                f"Paperclip exited with code {proc.returncode}.\n" f"{tail}"
+            )
+
+        if is_paperclip_running():
+
+            print(f"[OK] Paperclip is running after {sec}s.")
+
+            if log_fp:
+                log_fp.close()
+
+            return
+
+        if sec % 15 == 0:
+            print(f"[INFO] Waiting for Paperclip ({sec}s)...")
+
+    if log_fp:
+        log_fp.flush()
+        log_fp.close()
+
+    tail = (
+        SERVER_LOG.read_text(
+            encoding="utf-8",
+            errors="replace",
+        )[-3000:]
+        if SERVER_LOG.is_file()
+        else "Check the Paperclip terminal window."
+    )
+
+    raise RuntimeError(
+        "Paperclip API did not become available within 120 seconds.\n" + tail
+    )
+
+
+def discover_model(api_key: str) -> str:
+    try:
+        headers = {
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {api_key}",
+        }
+        result = api_request(f"{GATEWAY_URL}/models", headers=headers, timeout=5)
+        data = result.get("data", []) if isinstance(result, dict) else []
+        if data and isinstance(data[0], dict) and data[0].get("id"):
+            return str(data[0]["id"])
+    except Exception:
+        pass
+
+    # Check config.txt for MODEL / CLAUDE_MODEL before prompting interactively
+    if CONFIG_FILE.is_file():
+        for raw_line in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")) or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() in ("MODEL", "CLAUDE_MODEL", "ANTHROPIC_MODEL"):
+                val = value.strip().strip('"').strip("'")
+                if val:
+                    return val
+
+    if not sys.stdin.isatty():
+        return "claude-sonnet-4-6"
+
+    print("[INFO] Automatic model discovery unavailable.", flush=True)
+    model = input("Enter an exact FreeLLMAPI model ID [claude-sonnet-4-6]: ").strip()
+    return model or "claude-sonnet-4-6"
+
+
+def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict):
+        for k in keys:
+            if isinstance(response.get(k), list):
+                return response[k]
+        return [response] if response else []
+    return []
+
+
+
+def main() -> None:
+
+    global UNIFIED_API_KEY
+    global PUBLIC_IP
+    global DOMAIN
+    global PAPERCLIP_BOARD_TOKEN
+
+    print("\n=== PAPERCLIP CROSS-PLATFORM AUTOMATIC SETUP ===")
+
+    # ------------------------------------------
+    # 1. Load configuration
+    # ------------------------------------------
+
+    if "--configure-only" in sys.argv:
+
+        # Worker process: values arrive from parent.
+        UNIFIED_API_KEY = os.environ.get(
+            "PAPERCLIP_SETUP_API_KEY", ""
+        )
+
+        PUBLIC_IP = os.environ.get(
+            "PAPERCLIP_SETUP_PUBLIC_IP", ""
+        )
+
+        DOMAIN = os.environ.get(
+            "PAPERCLIP_SETUP_DOMAIN", ""
+        )
+
+        PAPERCLIP_BOARD_TOKEN = os.environ.get(
+            "PAPERCLIP_SETUP_BOARD_TOKEN", ""
+        )
+
+    else:
+
+        load_runtime_config()
+
+    if not UNIFIED_API_KEY:
+        raise RuntimeError("FreeLLMAPI key is missing.")
+
+    print("[OK] FreeLLMAPI key loaded.")
+
+    # ------------------------------------------
+    # 2. Start / configure Paperclip
+    # ------------------------------------------
+
+    if "--configure-only" not in sys.argv:
+
+        ensure_paperclip_ready()
+
+        non_root = _ensure_non_root_user()
+
+        if non_root:
+
+            if not PAPERCLIP_BOARD_TOKEN:
+                raise RuntimeError(
+                    "Paperclip server is installed, but "
+                    "PAPERCLIP_BOARD_TOKEN is missing.\n"
+                    "Complete the one-time board authentication "
+                    "described in the setup instructions."
+                )
+
+            worker_script = Path(
+                "/tmp/paperclip_setup_worker.py"
+            )
+
+            shutil.copy2(
+                Path(__file__).resolve(),
+                worker_script,
+            )
+
+            worker_script.chmod(0o755)
+
+            env = _clean_env()
+
+            env["PAPERCLIP_SETUP_API_KEY"] = UNIFIED_API_KEY
+            env["PAPERCLIP_SETUP_PUBLIC_IP"] = PUBLIC_IP
+            env["PAPERCLIP_SETUP_DOMAIN"] = DOMAIN
+            env["PAPERCLIP_SETUP_BOARD_TOKEN"] = PAPERCLIP_BOARD_TOKEN
+
+            env["HOME"] = non_root[1]
+
+            wrapped = _wrap_unix_non_root(
+                [
+                    sys.executable,
+                    str(worker_script),
+                    "--configure-only",
+                ],
+                non_root,
+                non_root[1],
+            )
+
+            try:
+
+                subprocess.run(
+                    wrapped,
+                    env=env,
+                    cwd=non_root[1],
+                    check=True,
+                )
+
+            finally:
+
+                worker_script.unlink(missing_ok=True)
+
+            return
+
+    else:
+
+        if not PAPERCLIP_BOARD_TOKEN:
+            raise RuntimeError(
+                "Paperclip board token was not passed to the worker."
+            )
+
+    # ------------------------------------------
+    # 3. Discover FreeLLMAPI model
+    # ------------------------------------------
+
+    model = discover_model(UNIFIED_API_KEY)
+
+    print(f"[OK] Model selected: {model}")
+
+    # ------------------------------------------
+    # 4. Find or create company
+    # ------------------------------------------
+
+    companies_raw = api_request(
+        f"{PAPERCLIP_URL}/api/companies"
+    )
+
+    companies = normalize_list(
+        companies_raw,
+        "companies",
+        "data",
+    )
+
+    existing_company = next(
+        (
+            c for c in companies
+            if c.get("name") == COMPANY_NAME
+        ),
+        None,
+    )
+
+    if existing_company:
+
+        company_id = existing_company["id"]
+
+        print(
+            f"[OK] Existing company: "
+            f"{COMPANY_NAME} ({company_id})"
+        )
+
+    else:
+
+        new_company = api_request(
+            f"{PAPERCLIP_URL}/api/companies",
+            method="POST",
+            payload={
+                "name": COMPANY_NAME,
+                "description": (
+                    "AI-powered company managed by Paperclip"
+                ),
+            },
+        )
+
+        company_id = new_company["id"]
+
+        print(
+            f"[OK] Created company: "
+            f"{COMPANY_NAME} ({company_id})"
+        )
+
+    # ------------------------------------------
+    # 5. Find or create FreeLLMAPI secret
+    # ------------------------------------------
+
+    secrets_url = (
+        f"{PAPERCLIP_URL}/api/companies/"
+        f"{company_id}/secrets"
+    )
+
+    secrets = normalize_list(
+        api_request(secrets_url),
+        "secrets",
+        "data",
+    )
+
+    existing_secret = next(
+        (
+            s for s in secrets
+            if s.get("name") == SECRET_NAME
+        ),
+        None,
+    )
+
+    if existing_secret:
+
+        secret_id = existing_secret["id"]
+
+        print(
+            "[INFO] Existing FreeLLMAPI secret found."
+        )
+
+    else:
+
+        new_secret = api_request(
+            secrets_url,
+            method="POST",
+            payload={
+                "name": SECRET_NAME,
+                "value": UNIFIED_API_KEY,
+                "description": (
+                    "FreeLLMAPI unified key "
+                    "for Claude Code agents"
+                ),
+            },
+        )
+
+        secret_id = new_secret["id"]
+
+        print(
+            "[OK] FreeLLMAPI secret stored in Paperclip."
+        )
+
+    # ------------------------------------------
+    # 6. Find or create CEO agent
+    # ------------------------------------------
+
+    agents_url = (
+        f"{PAPERCLIP_URL}/api/companies/"
+        f"{company_id}/agents"
+    )
+
+    agents = normalize_list(
+        api_request(agents_url),
+        "agents",
+        "data",
+    )
+
+    existing_agent = next(
+        (
+            a for a in agents
+            if a.get("name") == AGENT_NAME
+            and a.get("role") == "ceo"
+        ),
+        None,
+    )
+
+    if existing_agent:
+
+        print(
+            f"[INFO] CEO already exists "
+            f"(ID: {existing_agent['id']})."
+        )
+
+    else:
+
+        agent_payload = {
+            "name": AGENT_NAME,
+            "role": "ceo",
+            "title": "Chief Executive Officer",
+            "reportsTo": None,
+            "capabilities": (
+                "Company strategy, planning, task delegation "
+                "and execution oversight."
+            ),
+            "adapterType": "claude_local",
+            "adapterConfig": {
+                "model": model,
+                "env": {
+                    "ANTHROPIC_BASE_URL": GATEWAY_URL,
+                    "ANTHROPIC_API_KEY": {
+                        "type": "secret_ref",
+                        "secretId": secret_id,
+                        "version": "latest",
+                    },
+                },
+            },
+            "runtimeConfig": {
+                "heartbeat": {
+                    "enabled": False,
+                }
+            },
+        }
+
+        new_agent = api_request(
+            agents_url,
+            method="POST",
+            payload=agent_payload,
+        )
+
+        print(
+            f"[OK] CEO agent created "
+            f"(ID: {new_agent.get('id')})."
+        )
+
+    # ------------------------------------------
+    # 7. Finished
+    # ------------------------------------------
+
+    print("\n====================================")
+    print("PAPERCLIP SETUP FINISHED")
+    print("====================================")
+
+    print(f"Company : {COMPANY_NAME}")
+    print(f"Gateway : {GATEWAY_URL}")
+    print(f"Model   : {model}")
+    print("Adapter : claude_local")
+    print("Secret  : Encrypted in Paperclip")
+
+    print(
+        f"\nOpen Paperclip: {get_paperclip_access_url()}"
+    )
+
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
-    except KeyboardInterrupt:
-        print("\nCancelled.")
-        raise SystemExit(130)
+        main()
     except Exception as exc:
-        print(f"\nERROR: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        print(f"\n[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
-# npx paperclipai run
+        
 '''
 
 
