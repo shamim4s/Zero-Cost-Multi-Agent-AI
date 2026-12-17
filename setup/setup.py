@@ -927,7 +927,7 @@ def _ensure_system_postgresql() -> str | None:
             [
                 "runuser", "-u", "postgres", "--",
                 "psql", "-c",
-                f"CREATE USER {} WITH PASSWORD '{PG_DB_PASS}' SUPERUSER;"
+                f"CREATE USER {PG_DB_USER} WITH PASSWORD '{PG_DB_PASS}' SUPERUSER;"
             ],
             check=True,
         )
