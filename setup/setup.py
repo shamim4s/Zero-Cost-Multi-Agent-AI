@@ -906,7 +906,7 @@ def _ensure_system_postgresql() -> str | None:
     # Wait up to 15s for PostgreSQL to accept connections
     for _ in range(15):
         res = subprocess.run(
-            ["runuser", "-u", "postgres", "--", "pg_isready", "-h", "127.0.0.1", "-p", str(PG_DB_PORT)],
+            ["runuser", "-u", "postgres", "--", "pg_isready", "-h", "127.0.0.1", "-p", str()],
             capture_output=True,
         )
         if res.returncode == 0:
@@ -927,7 +927,7 @@ def _ensure_system_postgresql() -> str | None:
             [
                 "runuser", "-u", "postgres", "--",
                 "psql", "-c",
-                f"CREATE USER {PG_DB_USER} WITH PASSWORD '{PG_DB_PASS}' SUPERUSER;"
+                f"CREATE USER {} WITH PASSWORD '{PG_DB_PASS}' SUPERUSER;"
             ],
             check=True,
         )
@@ -1304,7 +1304,7 @@ def start_paperclip_server(
             start_new_session=True,
         )
 
-    for sec in range(1, 121):
+    for sec in range(1, 401):
         time.sleep(1)
         if proc is not None and proc.poll() is not None:
             if log_fp:
@@ -1325,7 +1325,7 @@ def start_paperclip_server(
     if log_fp:
         log_fp.close()
     tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-3000:] if SERVER_LOG.is_file() else ""
-    raise RuntimeError("Paperclip API did not become available within 120 seconds.\n" + tail)
+    raise RuntimeError("Paperclip API did not become available within 400 seconds.\n" + tail)
 
 
 def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[str, str], str | None]:
