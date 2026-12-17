@@ -21,8 +21,8 @@ if command -v pm2 >/dev/null 2>&1; then
     pm2 kill 2>/dev/null || true
 fi
 
-# 3. Kill all processes listening on ports 3000-3100 and 5100-5200
-echo "[INFO] Killing processes on ports 3000-3100 and 5100-5200..."
+# 3. Kill all processes listening on ports 3000-3100 and 5100-5500
+echo "[INFO] Killing processes on ports 3000-3100 and 5100-5500..."
 kill_port_range() {
     local start_port=$1
     local end_port=$2
@@ -46,7 +46,7 @@ kill_port_range() {
 }
 
 kill_port_range 3000 3100
-kill_port_range 5100 5200
+kill_port_range 5100 5500
 
 # 4. Kill remaining Paperclip, FreeLLMAPI, Claude, and embedded Postgres processes
 echo "[INFO] Killing remaining Paperclip / FreeLLMAPI / Claude processes..."
@@ -70,6 +70,17 @@ if id "paperclip" >/dev/null 2>&1; then
     userdel -r -f paperclip 2>/dev/null || deluser --remove-home paperclip 2>/dev/null || true
 fi
 
+sudo systemctl stop postgresql
+sudo apt-get purge -y postgresql postgresql-*
+sudo apt-get autoremove -y
+sudo rm -rf /var/lib/postgresql/
+sudo rm -rf /var/log/postgresql/
+sudo rm -rf /etc/postgresql/
+sudo deluser --remove-home paperclip
+sudo deluser --remove-home postgres
+sudo delgroup paperclip
+sudo delgroup postgres
+
 # 7. Delete specified files and directories
 echo "[INFO] Deleting specified directories and files..."
 rm -f /root/Ai-dev/setup.py
@@ -79,11 +90,11 @@ rm -rf /home/paperclip
 rm -rf /tmp/paperclip* /tmp/claude*
 
 # 8. Verify ports are completely free
-echo "[INFO] Verifying ports 3000-3100 and 5100-5200..."
+echo "[INFO] Verifying ports 3000-3100 and 5100-5500..."
 if command -v ss >/dev/null 2>&1; then
-    ACTIVE=$(ss -tulpn | awk '{print $5}' | grep -E ':(30[0-9]{2}|3100|51[0-9]{2}|5200)$' || true)
+    ACTIVE=$(ss -tulpn | awk '{print $5}' | grep -E ':(30[0-9]{2}|3100|51[0-9]{2}|5500)$' || true)
     if [ -z "$ACTIVE" ]; then
-        echo "[OK] All ports in 3000-3100 and 5100-5200 are free."
+        echo "[OK] All ports in 3000-3100 and 5100-5500 are free."
     else
         echo "[WARN] Remaining active listeners:"
         echo "$ACTIVE"
