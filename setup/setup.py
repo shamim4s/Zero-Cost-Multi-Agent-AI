@@ -747,7 +747,7 @@ SCRIPT_4 = r'''#!/usr/bin/env python3
 """
 Cross-platform Paperclip AI + FreeLLMAPI setup helper (Windows, macOS, Linux).
 Uses System PostgreSQL on Linux to avoid embedded-postgres shared library issues,
-and automatically prebuilds Company, Secret, and CEO Agent with zero manual sign-in.
+and provisions Company, Secret, and CEO Agent via the Paperclip CLI with zero manual sign-in.
 """
 
 from __future__ import annotations
@@ -772,7 +772,7 @@ SERVER_LOG = HERE / "paperclip-server.log"
 PAPERCLIP_HOST = "0.0.0.0"
 PAPERCLIP_PORT = 3100
 PAPERCLIP_URL = f"http://127.0.0.1:{PAPERCLIP_PORT}"
-GATEWAY_URL = "http://127.0.0.1:3001"
+GATEWAY_URL = "http://127.0.0.1:3001/v1"
 COMPANY_NAME = "Shamim Company"
 AGENT_NAME = "CEO"
 SECRET_NAME = "FREELLMAPI_UNIFIED_KEY"
@@ -896,24 +896,21 @@ def _ensure_system_postgresql() -> str | None:
         else:
             raise RuntimeError("Could not detect package manager to install PostgreSQL automatically.")
 
-    # Start PostgreSQL service
     if shutil.which("systemctl"):
         subprocess.run(["systemctl", "enable", "postgresql"], check=False)
         subprocess.run(["systemctl", "start", "postgresql"], check=False)
     if shutil.which("service"):
         subprocess.run(["service", "postgresql", "start"], check=False)
 
-    # Wait up to 15s for PostgreSQL to accept connections
     for _ in range(15):
         res = subprocess.run(
-            ["runuser", "-u", "postgres", "--", "pg_isready", "-h", "127.0.0.1", "-p", str()],
+            ["runuser", "-u", "postgres", "--", "pg_isready", "-h", "127.0.0.1", "-p", str(PG_DB_PORT)],
             capture_output=True,
         )
         if res.returncode == 0:
             break
         time.sleep(1)
 
-    # Create role 'paperclip' if missing
     role_check = subprocess.run(
         [
             "runuser", "-u", "postgres", "--",
@@ -942,7 +939,6 @@ def _ensure_system_postgresql() -> str | None:
             check=True,
         )
 
-    # Create database 'paperclip' if missing
     db_check = subprocess.run(
         [
             "runuser", "-u", "postgres", "--",
@@ -1112,9 +1108,6 @@ def api_request(
     if headers:
         req_headers.update(headers)
 
-    if url.startswith(PAPERCLIP_URL + "/") and PAPERCLIP_BOARD_TOKEN:
-        req_headers["Authorization"] = f"Bearer {PAPERCLIP_BOARD_TOKEN}"
-
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -1259,7 +1252,6 @@ def configure_paperclip_server(
         auth["baseUrlMode"] = "auto"
         changed = True
 
-    # Configure external System PostgreSQL if available
     if db_url:
         db_cfg = cfg.setdefault("database", {})
         if db_cfg.get("mode") != "postgres" or db_cfg.get("connectionString") != db_url:
@@ -1269,7 +1261,10 @@ def configure_paperclip_server(
 
     if changed:
         config_json.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        print(f"[OK] Paperclip configuration updated (mode={target_mode}, bind={target_bind}, hosts={', '.join(new_allowed)}).")
+        print(
+            f"[OK] Paperclip configuration updated "
+            f"(mode={target_mode}, bind={target_bind}, hosts={', '.join(new_allowed)})."
+        )
 
     _ensure_unix_dirs_owned(non_root)
     return changed
@@ -1304,7 +1299,7 @@ def start_paperclip_server(
             start_new_session=True,
         )
 
-    for sec in range(1, 401):
+    for sec in range(1, 301):
         time.sleep(1)
         if proc is not None and proc.poll() is not None:
             if log_fp:
@@ -1325,7 +1320,7 @@ def start_paperclip_server(
     if log_fp:
         log_fp.close()
     tail = SERVER_LOG.read_text(encoding="utf-8", errors="replace")[-3000:] if SERVER_LOG.is_file() else ""
-    raise RuntimeError("Paperclip API did not become available within 400 seconds.\n" + tail)
+    raise RuntimeError("Paperclip API did not become available within 300 seconds.\n" + tail)
 
 
 def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[str, str], str | None]:
@@ -1394,14 +1389,14 @@ def ensure_paperclip_ready() -> tuple[Path, Path, tuple[str, str] | None, dict[s
         _ensure_unix_dirs_owned(non_root)
         print("[OK] Paperclip onboarding completed.")
 
-    # Remove any leftover incomplete embedded db folder so Paperclip uses System PostgreSQL cleanly
     incomplete_db = instance_dir / "db"
     if db_url and incomplete_db.is_dir() and not (incomplete_db / "PG_VERSION").is_file():
         shutil.rmtree(incomplete_db, ignore_errors=True)
 
-    bootstrap_needed = not bool(PAPERCLIP_BOARD_TOKEN)
-    changed = configure_paperclip_server(config_json, non_root, db_url, bootstrap_local=bootstrap_needed)
+    # Always ensure local_trusted mode is active and loaded by the running server during provisioning
+    changed = configure_paperclip_server(config_json, non_root, db_url, bootstrap_local=True)
     if is_paperclip_running() and changed:
+        print("[INFO] Restarting Paperclip to load local_trusted configuration...")
         _stop_existing_paperclip()
 
     start_paperclip_server(paperclip_bin, base_home, non_root, env, db_url)
@@ -1446,47 +1441,138 @@ def normalize_list(response: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
-def provision_company_and_ceo(model: str) -> None:
-    companies = normalize_list(api_request(f"{PAPERCLIP_URL}/api/companies"), "companies", "data")
+def run_paperclip_cli(
+    paperclip_bin: Path,
+    args: list[str],
+    config_json: Path,
+    base_home: Path,
+    non_root: tuple[str, str] | None,
+    env: dict[str, str],
+    db_url: str | None,
+) -> Any:
+    """Execute a Paperclip CLI command with --config, --api-base, and --json."""
+    cmd = [
+        str(paperclip_bin),
+        *args,
+        "--config",
+        str(config_json),
+        "--api-base",
+        PAPERCLIP_URL,
+        "--json",
+    ]
+    if PAPERCLIP_BOARD_TOKEN:
+        cmd.extend(["--api-key", PAPERCLIP_BOARD_TOKEN])
+
+    wrapped = _wrap_unix_non_root(cmd, non_root, str(base_home), db_url)
+    res = subprocess.run(wrapped, env=env, cwd=str(base_home), text=True, capture_output=True)
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"CLI command {' '.join(args)} failed (exit {res.returncode}):\n"
+            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        )
+
+    out = (res.stdout or "").strip()
+    if not out:
+        return {}
+    # Extract JSON even if CLI emitted log lines before JSON output
+    for idx, ch in enumerate(out):
+        if ch in "{[":
+            try:
+                return json.loads(out[idx:])
+            except json.JSONDecodeError:
+                pass
+    return {}
+
+
+def provision_company_and_ceo(
+    paperclip_bin: Path,
+    config_json: Path,
+    base_home: Path,
+    non_root: tuple[str, str] | None,
+    env: dict[str, str],
+    db_url: str | None,
+    model: str,
+) -> None:
+    # 1. Find or create company via CLI
+    companies_raw = run_paperclip_cli(
+        paperclip_bin, ["company", "list"], config_json, base_home, non_root, env, db_url
+    )
+    companies = normalize_list(companies_raw, "companies", "data")
     existing_company = next((c for c in companies if c.get("name") == COMPANY_NAME), None)
 
     if existing_company:
         company_id = existing_company["id"]
         print(f"[OK] Existing company: {COMPANY_NAME} ({company_id})")
     else:
-        new_company = api_request(
-            f"{PAPERCLIP_URL}/api/companies",
-            method="POST",
-            payload={
+        company_payload = json.dumps(
+            {
                 "name": COMPANY_NAME,
                 "description": "AI-powered company managed by Paperclip",
-            },
+            }
+        )
+        new_company = run_paperclip_cli(
+            paperclip_bin,
+            ["company", "create", "--payload-json", company_payload],
+            config_json,
+            base_home,
+            non_root,
+            env,
+            db_url,
         )
         company_id = new_company["id"]
         print(f"[OK] Created company: {COMPANY_NAME} ({company_id})")
 
-    secrets_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/secrets"
-    secrets = normalize_list(api_request(secrets_url), "secrets", "data")
+    # 2. Find or create FreeLLMAPI secret via CLI
+    secrets_raw = run_paperclip_cli(
+        paperclip_bin,
+        ["secrets", "list", "--company-id", company_id],
+        config_json,
+        base_home,
+        non_root,
+        env,
+        db_url,
+    )
+    secrets = normalize_list(secrets_raw, "secrets", "data")
     existing_secret = next((s for s in secrets if s.get("name") == SECRET_NAME), None)
 
     if existing_secret:
         secret_id = existing_secret["id"]
         print("[INFO] Existing FreeLLMAPI secret found.")
     else:
-        new_secret = api_request(
-            secrets_url,
-            method="POST",
-            payload={
-                "name": SECRET_NAME,
-                "value": UNIFIED_API_KEY,
-                "description": "FreeLLMAPI unified key for Claude Code agents",
-            },
+        new_secret = run_paperclip_cli(
+            paperclip_bin,
+            [
+                "secrets",
+                "create",
+                "--company-id",
+                company_id,
+                "--name",
+                SECRET_NAME,
+                "--value",
+                UNIFIED_API_KEY,
+                "--description",
+                "FreeLLMAPI unified key for Claude Code agents",
+            ],
+            config_json,
+            base_home,
+            non_root,
+            env,
+            db_url,
         )
         secret_id = new_secret["id"]
         print("[OK] FreeLLMAPI secret stored in Paperclip.")
 
-    agents_url = f"{PAPERCLIP_URL}/api/companies/{company_id}/agents"
-    agents = normalize_list(api_request(agents_url), "agents", "data")
+    # 3. Find or create CEO agent via CLI
+    agents_raw = run_paperclip_cli(
+        paperclip_bin,
+        ["agent", "list", "--company-id", company_id],
+        config_json,
+        base_home,
+        non_root,
+        env,
+        db_url,
+    )
+    agents = normalize_list(agents_raw, "agents", "data")
     existing_agent = next(
         (a for a in agents if a.get("name") == AGENT_NAME and a.get("role") == "ceo"),
         None,
@@ -1495,31 +1581,41 @@ def provision_company_and_ceo(model: str) -> None:
     if existing_agent:
         print(f"[INFO] CEO already exists (ID: {existing_agent['id']}).")
     else:
-        agent_payload = {
-            "name": AGENT_NAME,
-            "role": "ceo",
-            "title": "Chief Executive Officer",
-            "reportsTo": None,
-            "capabilities": "Company strategy, planning, task delegation and execution oversight.",
-            "adapterType": "claude_local",
-            "adapterConfig": {
-                "model": model,
-                "env": {
-                    "ANTHROPIC_BASE_URL": GATEWAY_URL,
-                    "ANTHROPIC_API_KEY": {
-                        "type": "secret_ref",
-                        "secretId": secret_id,
-                        "version": "latest",
+        agent_payload = json.dumps(
+            {
+                "name": AGENT_NAME,
+                "role": "ceo",
+                "title": "Chief Executive Officer",
+                "reportsTo": None,
+                "capabilities": "Company strategy, planning, task delegation and execution oversight.",
+                "adapterType": "claude_local",
+                "adapterConfig": {
+                    "model": model,
+                    "env": {
+                        "ANTHROPIC_BASE_URL": GATEWAY_URL,
+                        "ANTHROPIC_API_KEY": {
+                            "type": "secret_ref",
+                            "secretId": secret_id,
+                            "version": "latest",
+                        },
                     },
                 },
-            },
-            "runtimeConfig": {
-                "heartbeat": {
-                    "enabled": False,
-                }
-            },
-        }
-        new_agent = api_request(agents_url, method="POST", payload=agent_payload)
+                "runtimeConfig": {
+                    "heartbeat": {
+                        "enabled": False,
+                    }
+                },
+            }
+        )
+        new_agent = run_paperclip_cli(
+            paperclip_bin,
+            ["agent", "create", "--company-id", company_id, "--payload-json", agent_payload],
+            config_json,
+            base_home,
+            non_root,
+            env,
+            db_url,
+        )
         print(f"[OK] CEO agent created (ID: {new_agent.get('id')}).")
 
 
@@ -1534,8 +1630,8 @@ def main() -> None:
     model = discover_model(UNIFIED_API_KEY)
     print(f"[OK] Model selected: {model}")
 
-    # Prebuild Company, Secret, and CEO Agent automatically
-    provision_company_and_ceo(model)
+    # Prebuild Company, Secret, and CEO Agent via Paperclip CLI
+    provision_company_and_ceo(paperclip_bin, config_json, base_home, non_root, env, db_url, model)
 
     # Switch to authenticated remote LAN mode if DOMAIN or PUBLIC_IP is configured
     if DOMAIN or PUBLIC_IP:
@@ -1563,6 +1659,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 
